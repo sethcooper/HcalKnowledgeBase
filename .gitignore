@@ -1,0 +1,11 @@
+.env
+config/sources.yaml
+*.cookies
+cookies.txt
+data/raw/*
+data/processed/*
+data/*.sqlite3
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
