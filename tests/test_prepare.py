@@ -7,7 +7,7 @@ import pytest
 
 from hcal_kb.crawler import CrawlRejected
 from hcal_kb.prepare import (
-    extract_twiki_text,
+    extract_html_text,
     prepare_documents,
 )
 
@@ -21,7 +21,7 @@ def twiki_html(title="HCAL Operations", text="Detector status\nAll systems nomin
 
 
 def test_extract_twiki_text():
-    title, text = extract_twiki_text(
+    title, text = extract_html_text(
         "https://twiki.cern.ch/twiki/bin/view/CMS/HCAL",
         twiki_html(),
     )
@@ -39,20 +39,7 @@ def test_extract_twiki_text_rejects_login_page():
     ).encode("utf-8")
 
     with pytest.raises(CrawlRejected):
-        extract_twiki_text(
-            "https://twiki.cern.ch/twiki/bin/view/CMS/HCAL",
-            html,
-        )
-
-
-def test_extract_twiki_text_rejects_page_without_twiki_container():
-    html = (
-        "<html><head><title>HCAL Operations</title></head>"
-        "<body><main>Not a Twiki page</main></body></html>"
-    ).encode("utf-8")
-
-    with pytest.raises(CrawlRejected):
-        extract_twiki_text(
+        extract_html_text(
             "https://twiki.cern.ch/twiki/bin/view/CMS/HCAL",
             html,
         )
@@ -110,3 +97,57 @@ def test_prepare_documents_skips_raw_path_outside_raw_directory(tmp_path):
 
     assert prepare_documents(settings, FakeDatabase()) == 0
     assert list((data_dir / "processed").glob("*.json")) == []
+
+
+
+
+def test_extract_html_text_from_mkdocs():
+    html = b"""
+    <html>
+      <head><title>Detector Operations</title></head>
+      <body>
+        <nav>Site navigation</nav>
+        <main>
+          <article>
+            <h1>Detector status</h1>
+            <p>All systems nominal.</p>
+          </article>
+        </main>
+        <footer>Site footer</footer>
+      </body>
+    </html>
+    """
+
+    title, text = extract_html_text(
+        "https://docs.example.org/operations/",
+        html,
+    )
+
+    assert title == "Detector Operations"
+    assert "Detector status" in text
+    assert "All systems nominal." in text
+    assert "Site navigation" not in text
+    assert "Site footer" not in text
+
+
+def test_extract_html_text_supports_custom_selector():
+    html = b"""
+    <html>
+      <head><title>Operations</title></head>
+      <body>
+        <div id="documentation">
+          <p>Important operational instructions.</p>
+        </div>
+        <div id="unrelated">Unrelated content</div>
+      </body>
+    </html>
+    """
+
+    title, text = extract_html_text(
+        "https://docs.example.org/operations/",
+        html,
+        content_selector="#documentation",
+    )
+
+    assert "Important operational instructions." in text
+    assert "Unrelated content" not in text

@@ -22,29 +22,49 @@ def successful_crawl_records(database):
     )
 
 
-def extract_twiki_text(url, body):
-    """Extract readable text from a validated Twiki page."""
+def extract_html_text(url, body, content_selector=None):
+    """Extract readable text from a generic HTML documentation page."""
     soup = validate_document(url, "text/html", body)
 
     title = soup.title.get_text(" ", strip=True)
 
-    content = soup.select_one(
-        "#patternMainContents, #patternTopic, #topic, .twikiTopic"
-    )
-    if content is None:
-        raise CrawlRejected("Twiki content container not found")
+    content = None
+    if content_selector:
+        content = soup.select_one(content_selector)
 
-    # Remove page furniture and non-document content.
+    if content is None:
+        content = soup.select_one(
+            "#patternMainContents, "
+            "#patternTopic, "
+            "#topic, "
+            ".twikiTopic, "
+            "article, "
+            "main, "
+            "[role='main']"
+        )
+
+    if content is None:
+        content = soup.body
+
+    if content is None:
+        raise CrawlRejected("HTML document has no body")
+
+    # Remove common navigation, layout, and non-content elements.
     for element in content.select(
-        "script, style, noscript, form, .twikiPageForm"
+        "script, style, noscript, form, "
+        "nav, header, footer, aside, "
+        ".sidebar, .navigation, .navbar, "
+        ".breadcrumb, .breadcrumbs, "
+        ".toc, .table-of-contents"
     ):
         element.decompose()
 
     text = content.get_text("\n", strip=True)
     lines = [line.strip() for line in text.splitlines()]
     text = "\n".join(line for line in lines if line)
+
     if not text:
-        raise CrawlRejected("Twiki page contains no readable text")
+        raise CrawlRejected("HTML page contains no readable text")
 
     return title, text
 
@@ -96,7 +116,7 @@ def prepare_documents(settings, database):
 
         try:
             body = raw_path.read_bytes()
-            title, text = extract_twiki_text(url, body)
+            title, text = extract_html_text(url, body)
         except (OSError, CrawlRejected, UnicodeError) as exc:
             LOGGER.warning("Could not prepare %s: %s", url, exc)
             continue

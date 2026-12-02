@@ -374,24 +374,16 @@ def store_document(
 
     return destination
 
-
-def validate_document(
-    url: str,
-    content_type: str,
-    body: bytes,
-) -> BeautifulSoup:
-    """Validate that a response is an actual Twiki document."""
-
+def validate_document(url, content_type, body):
+    """Validate an HTML response without assuming a particular CMS."""
     if not safe_url(url):
         raise CrawlRejected("Invalid document URL")
 
-    hostname = urlsplit(url).hostname
-
-    if hostname != "twiki.cern.ch":
-        raise CrawlRejected("Document is not hosted on Twiki")
-
     if "text/html" not in content_type.lower():
         raise CrawlRejected("Response is not HTML")
+
+    if not body or not body.strip():
+        raise CrawlRejected("Empty HTML response")
 
     soup = BeautifulSoup(body, "html.parser")
 
@@ -400,12 +392,10 @@ def validate_document(
         if soup.title
         else ""
     )
-
     if not title:
-        raise CrawlRejected("Document has no title")
+        raise CrawlRejected("HTML document has no title")
 
-    title_lower = title.lower()
-
+    lowered = title.casefold()
     rejected_titles = (
         "sign in",
         "log in",
@@ -413,50 +403,26 @@ def validate_document(
         "authentication",
         "access denied",
         "unauthorized",
+        "error",
     )
-
-    if any(marker in title_lower for marker in rejected_titles):
+    if any(marker in lowered for marker in rejected_titles):
         raise CrawlRejected("Authentication or error page rejected")
 
-    # Reject password forms.
-    if soup.select('input[type="password"]'):
-        raise CrawlRejected("Password form rejected")
+    if soup.select_one(
+        'input[type="password"], #kc-form-login, form#kc-form-login'
+    ):
+        raise CrawlRejected("Authentication form rejected")
 
-    # Reject common CERN/Keycloak authentication form markers.
-    auth_selectors = (
-        "#kc-form-login",
-        ".login-actions",
-        "form#kc-form-login",
-    )
-
-    if any(soup.select_one(selector) for selector in auth_selectors):
-        raise CrawlRejected("Keycloak authentication page rejected")
-
-    # Reject forms that submit to the CERN authentication service.
     for form in soup.find_all("form", action=True):
         action = urljoin(url, form["action"])
-
         if urlsplit(action).hostname == "auth.cern.ch":
-            raise CrawlRejected(
-                "Authentication form rejected"
-            )
+            raise CrawlRejected("Authentication form rejected")
 
-    # Reject common authentication-related page metadata.
     for meta in soup.find_all("meta"):
-        if meta.get("http-equiv", "").lower() == "refresh":
+        if meta.get("http-equiv", "").casefold() == "refresh":
             raise CrawlRejected("Unexpected meta refresh")
 
-    # # A Twiki document should have a recognizable Twiki content
-    # # container. This is a useful additional safeguard.
-    # twiki_content = soup.select_one(
-    #     "#patternMainContents, #patternTopic, #topic"
-    # )
-
-    # if twiki_content is None:
-    #     raise CrawlRejected("Twiki content container not found")
-
     return soup
-
 
 def crawl_source(
     source: Source,
@@ -471,73 +437,79 @@ def crawl_source(
     if not in_scope(source.start_url, source):
         raise CrawlRejected("Invalid source start URL")
 
-    transport = transport or CurlTransport(
-        settings.cookie_file,
-        settings.timeout,
-    )
+    owns_transport = transport is None
+    if owns_transport:
+        transport = CurlTransport(
+            settings.cookie_file,
+            settings.timeout,
+        )
 
     queue = deque([canonical_document_url(source.start_url)])
     seen = set()
     completed = 0
 
-    while queue and len(seen) < settings.max_pages:
-        url = queue.popleft()
+    try:
+        while queue and len(seen) < settings.max_pages:
+            url = queue.popleft()
 
-        if url in seen:
-            continue
+            if url in seen:
+                continue
 
-        seen.add(url)
+            seen.add(url)
 
-        try:
-            final_url, body = fetch_document(
-                url,
-                source,
-                transport,
-                settings.max_redirects,
-                settings.delay,
-                sleep,
-            )
+            try:
+                final_url, body = fetch_document(
+                    url,
+                    source,
+                    transport,
+                    settings.max_redirects,
+                    settings.delay,
+                    sleep,
+                )
 
-            path = store_document(
-                settings.data_dir,
-                final_url,
-                body,
-            )
+                path = store_document(
+                    settings.data_dir,
+                    final_url,
+                    body,
+                )
 
-            manifest.save(
-                final_url,
-                "success",
-                raw_path=str(path),
-            )
+                manifest.save(
+                    final_url,
+                    "success",
+                    raw_path=str(path),
+                )
 
-            completed += 1
+                completed += 1
 
-            for link in sorted(
-                extract_links(body, final_url, source)
-            ):
-                if link not in seen:
-                    queue.append(link)
+                for link in sorted(
+                    extract_links(body, final_url, source)
+                ):
+                    if link not in seen:
+                        queue.append(link)
 
-        except (
-            CrawlRejected,
-            OSError,
-            subprocess.SubprocessError,
-        ) as exc:
-            print(
-                f"[crawl] source={source.name} "
-                f"path={urlsplit(url).path} "
-                f"error={type(exc).__name__}: {exc}",
-                flush=True,
-            )
+            except (
+                CrawlRejected,
+                OSError,
+                subprocess.SubprocessError,
+            ) as exc:
+                print(
+                    f"[crawl] source={source.name} "
+                    f"path={urlsplit(url).path} "
+                    f"error={type(exc).__name__}: {exc}",
+                    flush=True,
+                )
 
-            # Do not store response bodies or sensitive URLs
-            # from failed authentication flows.
-            manifest.save(
-                url,
-                "failed",
-                error=type(exc).__name__,
-            )
+                # Do not store response bodies or sensitive URLs
+                # from failed authentication flows.
+                manifest.save(
+                    url,
+                    "failed",
+                    error=type(exc).__name__,
+                )
 
-        sleep(settings.delay)
+            sleep(settings.delay)
+    finally:
+        if owns_transport:
+            transport.close()
 
     return completed

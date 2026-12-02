@@ -38,9 +38,9 @@ class ArcadeDB:
         self.base = settings.arcadedb_url
         self.database = settings.arcadedb_database
         self.auth = (settings.arcadedb_user, settings.arcadedb_password)
-
-    def command(self, sql):
-        url = f"{self.base}/api/v1/command/{self.database}"
+    
+    def _post(self, endpoint, sql):
+        url = f"{self.base}/api/v1/{endpoint}/{self.database}"
         try:
             response = httpx.post(
                 url,
@@ -49,33 +49,29 @@ class ArcadeDB:
                 timeout=60,
             )
             response.raise_for_status()
-        except httpx.HTTPStatusError as e:
+            payload = response.json()
+        except httpx.HTTPStatusError as exc:
             raise RuntimeError(
-                f"ArcadeDB command failed with HTTP {e.response.status_code}: "
-                f"{e.response.text}\nSQL: {sql}"
-            ) from e
-        except httpx.RequestException as e:
+                f"ArcadeDB {endpoint} failed with HTTP "
+                f"{exc.response.status_code}: {exc.response.text}"
+            ) from exc
+        except httpx.RequestError as exc:
             raise RuntimeError(
-                f"ArcadeDB request failed before a usable response was received: "
-                f"{e}\nSQL: {sql}"
-            ) from e
-        payload = response.json()
+                f"Cannot connect to ArcadeDB at {url}: {exc}. "
+                "Check that ArcadeDB is running and that "
+                "ARCADEDB_URL is correct."
+            ) from exc
+
         if payload.get("errors"):
             raise RuntimeError(json.dumps(payload["errors"]))
+
         return payload
 
+    def command(self, sql):
+        return self._post("command", sql)
+
     def query(self, sql):
-        url = f"{self.base}/api/v1/query/{self.database}"
-        response = httpx.post(
-            url,
-            auth=self.auth,
-            json={"language": "sql", "command": sql},
-            timeout=60,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        if payload.get("errors"):
-            raise RuntimeError(json.dumps(payload["errors"]))
+        payload = self._post("query", sql)
         return payload.get("result", [])
 
     def init_schema(self, dimensions):

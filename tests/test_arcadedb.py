@@ -1,4 +1,5 @@
 import math
+import httpx
 import pytest
 
 from hcal_kb.arcadedb import ArcadeDB, sql_literal
@@ -57,3 +58,18 @@ def test_insert_chunk_uses_embedding_formatter():
     assert result == "#12:1"
     assert any("embedding = [0.1, 0.2]" in sql for sql in commands)
     assert any("CREATE EDGE HAS_CHUNK" in sql for sql in commands)
+
+
+def test_arcadedb_connection_error_is_reported(monkeypatch):
+    database = ArcadeDB.__new__(ArcadeDB)
+    database.base = "http://localhost:2480"
+    database.database = "hcal_ops"
+    database.auth = ("root", "password")
+
+    def connection_error(*args, **kwargs):
+        raise httpx.ConnectError("Connection refused")
+
+    monkeypatch.setattr(httpx, "post", connection_error)
+
+    with pytest.raises(RuntimeError, match="Cannot connect to ArcadeDB"):
+        database.command("SELECT FROM Document")
