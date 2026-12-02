@@ -340,6 +340,12 @@ class CrawlManifest:
             + sql_literal(url)
         )
 
+    def list_successful(self):
+        return self.db.query(
+            "SELECT url, raw_path FROM CrawlManifest "
+            "WHERE status = 'success'"
+        )
+
 
 def store_document(
     data_dir: Path,

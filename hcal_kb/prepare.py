@@ -1,0 +1,122 @@
+"""Prepare successfully crawled Twiki HTML for indexing."""
+
+import hashlib
+import json
+import logging
+import os
+import tempfile
+from pathlib import Path
+
+from bs4 import BeautifulSoup
+
+from hcal_kb.crawler import CrawlRejected, validate_document
+
+LOGGER = logging.getLogger(__name__)
+
+
+def successful_crawl_records(database):
+    """Return manifest records for successful crawls."""
+    return database.query(
+        "SELECT url, raw_path FROM CrawlManifest "
+        "WHERE status = 'success'"
+    )
+
+
+def extract_twiki_text(url, body):
+    """Extract readable text from a validated Twiki page."""
+    soup = validate_document(url, "text/html", body)
+
+    title = soup.title.get_text(" ", strip=True)
+
+    content = soup.select_one(
+        "#patternMainContents, #patternTopic, #topic, .twikiTopic"
+    )
+    if content is None:
+        raise CrawlRejected("Twiki content container not found")
+
+    # Remove page furniture and non-document content.
+    for element in content.select(
+        "script, style, noscript, form, .twikiPageForm"
+    ):
+        element.decompose()
+
+    text = content.get_text("\n", strip=True)
+    lines = [line.strip() for line in text.splitlines()]
+    text = "\n".join(line for line in lines if line)
+    if not text:
+        raise CrawlRejected("Twiki page contains no readable text")
+
+    return title, text
+
+
+def _write_json_atomic(path, document):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(document, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        os.replace(temporary, str(path))
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def prepare_documents(settings, database):
+    """Convert successful raw crawl records into processed JSON files.
+
+    Returns the number of documents prepared. Invalid or missing raw files
+    are logged and skipped; their contents are never indexed.
+    """
+    raw_root = (Path(settings.data_dir) / "raw").resolve()
+    processed_root = Path(settings.data_dir) / "processed"
+    processed_root.mkdir(parents=True, exist_ok=True)
+
+    records = successful_crawl_records(database)
+    prepared = 0
+
+    for record in records:
+        url = str(record.get("url", "")).strip()
+        raw_path_value = str(record.get("raw_path", "")).strip()
+
+        if not url or not raw_path_value:
+            LOGGER.warning("Skipping manifest record with missing URL/path")
+            continue
+
+        raw_path = Path(raw_path_value).resolve()
+        try:
+            raw_path.relative_to(raw_root)
+        except ValueError:
+            LOGGER.warning("Skipping raw path outside data/raw: %s", raw_path)
+            continue
+
+        if not raw_path.is_file():
+            LOGGER.warning("Raw crawl file is missing: %s", raw_path)
+            continue
+
+        try:
+            body = raw_path.read_bytes()
+            title, text = extract_twiki_text(url, body)
+        except (OSError, CrawlRejected, UnicodeError) as exc:
+            LOGGER.warning("Could not prepare %s: %s", url, exc)
+            continue
+
+        content_hash = hashlib.sha256(
+            text.encode("utf-8")
+        ).hexdigest()
+        document_id = hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+        document = {
+            "url": url,
+            "title": title,
+            "content_hash": content_hash,
+            "text": text,
+        }
+        _write_json_atomic(
+            processed_root / (document_id + ".json"),
+            document,
+        )
+        prepared += 1
+        LOGGER.info("Prepared %s", url)
+
+    return prepared

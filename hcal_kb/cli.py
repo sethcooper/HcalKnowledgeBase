@@ -16,6 +16,7 @@ from hcal_kb.crawler import (
 )
 from hcal_kb.extract import get_client
 from hcal_kb.pipeline import process_documents
+from hcal_kb.prepare import prepare_documents
 
 
 def main():
@@ -26,6 +27,7 @@ def main():
     subparsers.add_parser("test-llm")
     subparsers.add_parser("test-embeddings")
     subparsers.add_parser("db-init")
+    subparsers.add_parser("prepare")
 
     crawl_parser = subparsers.add_parser("crawl")
     crawl_parser.add_argument("--config", default="config/sources.yaml")
@@ -110,6 +112,10 @@ def main():
             )
         
             print(f"{source.name}: {count} documents stored")
+    elif args.command == "prepare":
+        database = ArcadeDB(settings)
+        count = prepare_documents(settings, database)
+        print(f"Documents prepared: {count}")
     elif args.command == "process":
         # no-llm option means skipping entity and relationship extraction via LLM
         # text embeddings are still generated

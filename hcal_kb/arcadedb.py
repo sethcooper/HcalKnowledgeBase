@@ -133,16 +133,17 @@ class ArcadeDB:
             rows = self.query(f"SELECT FROM Document WHERE url = {url}")
         return rows[0]["@rid"]
 
-    def embedding_literal(values: list[float]) -> str:
+    @staticmethod
+    def embedding_literal(values):
         """Format a finite numeric embedding as an ArcadeDB list."""
         numbers = [float(value) for value in values]
-    
+
         if not numbers:
             raise ValueError("Embedding is empty")
-    
+
         if not all(math.isfinite(value) for value in numbers):
             raise ValueError("Embedding contains non-finite values")
-    
+
         return "[" + ", ".join(repr(value) for value in numbers) + "]"
 
     def insert_chunk(self, document_rid, chunk_id, text, vector, url):
@@ -150,8 +151,8 @@ class ArcadeDB:
         rows = self.query(f"SELECT FROM Chunk WHERE chunk_id = {rid}")
         if rows:
             return rows[0]["@rid"]
-        vector_sql = embedding_literal(vector)
-        # vector_sql = "[" + ",".join(f"{float(v):.9g}" for v in vector) + "]"
+
+        vector_sql = self.embedding_literal(vector)
         self.command(
             "CREATE VERTEX Chunk SET "
             f"chunk_id = {rid}, text = {sql_literal(text)}, "
