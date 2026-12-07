@@ -14,7 +14,8 @@ def get_client(settings):
     return OpenAI(
         base_url=settings.litellm_base_url,
         api_key=settings.litellm_api_key,
-        timeout=90,
+        timeout=settings.llm_timeout_seconds,
+        max_retries=settings.llm_max_retries
     )
 
 

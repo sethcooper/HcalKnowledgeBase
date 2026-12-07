@@ -17,6 +17,8 @@ class Settings:
     chat_model: str
     embedding_model: str
     embedding_dimensions: int
+    llm_timeout_seconds: int
+    llm_max_retries: int
     sso_cookie_file: str
     crawl_delay_seconds: float
     crawl_timeout_seconds: int
@@ -41,6 +43,8 @@ def load_settings():
         chat_model=os.getenv("LITELLM_CHAT_MODEL", "qwen3.8-27b-fp16"),
         embedding_model=os.getenv("LITELLM_EMBEDDING_MODEL", "e5-large-v2"),
         embedding_dimensions=int(os.getenv("EMBEDDING_DIMENSIONS", "1024")),
+        llm_timeout_seconds=int(os.getenv("LLM_TIMEOUT_SECONDS", "90")),
+        llm_max_retries=int(os.getenv("LLM_MAX_RETRIES", "3")),
         sso_cookie_file=os.getenv("SSO_COOKIE_FILE", ""),
         crawl_delay_seconds=float(os.getenv("CRAWL_DELAY_SECONDS", "3")),
         crawl_timeout_seconds=int(os.getenv("CRAWL_TIMEOUT_SECONDS", "30")),
