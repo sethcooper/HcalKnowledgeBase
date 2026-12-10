@@ -1,0 +1,269 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from hcal_kb.extract import extract_entities_batch
+
+
+class FakeChatCompletions:
+    """Capture chat-completion requests and return a fixed response."""
+
+    def __init__(self, content):
+        self.content = content
+        self.calls = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=self.content)
+                )
+            ]
+        )
+
+
+class FakeClient:
+    def __init__(self, content):
+        self.chat = SimpleNamespace(
+            completions=FakeChatCompletions(content)
+        )
+
+
+def make_result(entities=None, relationships=None):
+    """Build one extraction result in the model's expected format."""
+    return {
+        "entities": entities if entities is not None else [],
+        "relationships": (
+            relationships if relationships is not None else []
+        ),
+    }
+
+
+def make_settings():
+    return SimpleNamespace(chat_model="test-model")
+
+
+def test_extract_entities_batch_maps_one_result_to_input_id():
+    content = json.dumps({
+        "results": [
+            make_result(
+                entities=[
+                    {
+                        "name": "HCAL",
+                        "type": "system",
+                        "description": "Hadron Calorimeter",
+                    }
+                ]
+            )
+        ]
+    })
+    client = FakeClient(content)
+
+    results = extract_entities_batch(
+        client,
+        make_settings(),
+        [{"chunk_id": "chunk-1", "text": "HCAL passage"}],
+    )
+
+    assert list(results) == ["chunk-1"]
+    assert results["chunk-1"]["entities"][0]["name"] == "HCAL"
+    assert results["chunk-1"]["relationships"] == []
+    assert len(client.chat.completions.calls) == 1
+
+
+def test_extract_entities_batch_maps_multiple_results_by_position():
+    content = json.dumps({
+        "results": [
+            make_result(
+                entities=[{"name": "HCAL", "type": "system"}]
+            ),
+            make_result(
+                entities=[{"name": "QIE", "type": "electronics"}]
+            ),
+            make_result(
+                relationships=[
+                    {
+                        "source": "QIE",
+                        "predicate": "digitises",
+                        "target": "signal",
+                        "confidence": 0.9,
+                        "evidence": "QIE digitises the signal",
+                    }
+                ]
+            ),
+        ]
+    })
+    client = FakeClient(content)
+
+    chunks = [
+        {"chunk_id": "chunk-A", "text": "First passage"},
+        {"chunk_id": "chunk-B", "text": "Second passage"},
+        {"chunk_id": "chunk-C", "text": "Third passage"},
+    ]
+
+    results = extract_entities_batch(
+        client,
+        make_settings(),
+        chunks,
+    )
+
+    assert list(results) == ["chunk-A", "chunk-B", "chunk-C"]
+    assert results["chunk-A"]["entities"][0]["name"] == "HCAL"
+    assert results["chunk-B"]["entities"][0]["name"] == "QIE"
+    assert results["chunk-C"]["entities"] == []
+    assert (
+        results["chunk-C"]["relationships"][0]["predicate"]
+        == "digitises"
+    )
+
+
+def test_extract_entities_batch_does_not_send_chunk_ids_to_model():
+    client = FakeClient(json.dumps({
+        "results": [make_result()],
+    }))
+
+    extract_entities_batch(
+        client,
+        make_settings(),
+        [{"chunk_id": "private-chunk-id", "text": "A passage"}],
+    )
+
+    call = client.chat.completions.calls[0]
+    submitted_payload = json.loads(call["messages"][1]["content"])
+
+    assert "private-chunk-id" not in json.dumps(submitted_payload)
+    assert submitted_payload == {"passages": [{"text": "A passage"}]}
+
+
+@pytest.mark.parametrize("result_count", [0, 1, 3])
+def test_extract_entities_batch_rejects_wrong_result_count(result_count):
+    content = json.dumps({
+        "results": [make_result() for _ in range(result_count)],
+    })
+    client = FakeClient(content)
+
+    chunks = [
+        {"chunk_id": "chunk-1", "text": "First passage"},
+        {"chunk_id": "chunk-2", "text": "Second passage"},
+    ]
+
+    with pytest.raises(ValueError, match="results for 2 passages"):
+        extract_entities_batch(client, make_settings(), chunks)
+
+
+def test_extract_entities_batch_rejects_invalid_result_object():
+    client = FakeClient(json.dumps({
+        "results": ["not an object"],
+    }))
+
+    with pytest.raises(ValueError, match="Invalid extraction result"):
+        extract_entities_batch(
+            client,
+            make_settings(),
+            [{"chunk_id": "chunk-1", "text": "A passage"}],
+        )
+
+
+def test_extract_entities_batch_rejects_invalid_entities():
+    client = FakeClient(json.dumps({
+        "results": [
+            {
+                "entities": "not a list",
+                "relationships": [],
+            }
+        ],
+    }))
+
+    with pytest.raises(ValueError, match="Invalid entities list"):
+        extract_entities_batch(
+            client,
+            make_settings(),
+            [{"chunk_id": "chunk-1", "text": "A passage"}],
+        )
+
+
+def test_extract_entities_batch_rejects_invalid_relationships():
+    client = FakeClient(json.dumps({
+        "results": [
+            {
+                "entities": [],
+                "relationships": "not a list",
+            }
+        ],
+    }))
+
+    with pytest.raises(ValueError, match="Invalid relationships list"):
+        extract_entities_batch(
+            client,
+            make_settings(),
+            [{"chunk_id": "chunk-1", "text": "A passage"}],
+        )
+
+
+def test_extract_entities_batch_rejects_non_object_entity():
+    client = FakeClient(json.dumps({
+        "results": [
+            {
+                "entities": ["not an object"],
+                "relationships": [],
+            }
+        ],
+    }))
+
+    with pytest.raises(ValueError, match="Invalid entity object"):
+        extract_entities_batch(
+            client,
+            make_settings(),
+            [{"chunk_id": "chunk-1", "text": "A passage"}],
+        )
+
+
+def test_extract_entities_batch_rejects_non_object_relationship():
+    client = FakeClient(json.dumps({
+        "results": [
+            {
+                "entities": [],
+                "relationships": ["not an object"],
+            }
+        ],
+    }))
+
+    with pytest.raises(
+        ValueError,
+        match="Invalid relationship object",
+    ):
+        extract_entities_batch(
+            client,
+            make_settings(),
+            [{"chunk_id": "chunk-1", "text": "A passage"}],
+        )
+
+
+def test_extract_entities_batch_rejects_duplicate_input_ids():
+    client = FakeClient("{}")
+
+    with pytest.raises(ValueError, match="duplicate chunk IDs"):
+        extract_entities_batch(
+            client,
+            make_settings(),
+            [
+                {"chunk_id": "chunk-1", "text": "First passage"},
+                {"chunk_id": "chunk-1", "text": "Second passage"},
+            ],
+        )
+
+    # The input is rejected before making a request.
+    assert client.chat.completions.calls == []
+
+
+def test_extract_entities_batch_rejects_invalid_json():
+    client = FakeClient("This is not valid JSON")
+
+    with pytest.raises(json.JSONDecodeError):
+        extract_entities_batch(
+            client,
+            make_settings(),
+            [{"chunk_id": "chunk-1", "text": "A passage"}],
+        )

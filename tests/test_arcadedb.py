@@ -73,3 +73,91 @@ def test_arcadedb_connection_error_is_reported(monkeypatch):
 
     with pytest.raises(RuntimeError, match="Cannot connect to ArcadeDB"):
         database.command("SELECT FROM Document")
+
+
+def test_is_chunk_llm_complete():
+    database = ArcadeDB.__new__(ArcadeDB)
+    database.query = lambda sql: [{"llm_status": "complete"}]
+
+    assert database.is_chunk_llm_complete("#12:1")
+
+
+def test_is_chunk_llm_pending_when_status_is_missing():
+    database = ArcadeDB.__new__(ArcadeDB)
+    database.query = lambda sql: [{"chunk_id": "abc"}]
+
+    assert not database.is_chunk_llm_complete("#12:1")
+
+
+def test_mark_chunk_llm_complete():
+    database = ArcadeDB.__new__(ArcadeDB)
+    commands = []
+    database.command = commands.append
+
+    database.mark_chunk_llm_complete("#12:1")
+
+    assert commands == [
+        "UPDATE #12:1 SET llm_status = 'complete'"
+    ]
+
+
+def test_add_mention_does_not_create_duplicate():
+    database = ArcadeDB.__new__(ArcadeDB)
+    commands = []
+    database.query = lambda sql: [{"@rid": "#20:1"}]
+    database.command = commands.append
+
+    database.add_mention("#12:1", "#15:1")
+
+    assert commands == []
+
+
+def test_add_mention_creates_missing_edge():
+    database = ArcadeDB.__new__(ArcadeDB)
+    commands = []
+    database.query = lambda sql: []
+    database.command = commands.append
+
+    database.add_mention("#12:1", "#15:1")
+
+    assert len(commands) == 1
+    assert "CREATE EDGE MENTIONS" in commands[0]
+
+
+def test_add_relationship_does_not_create_duplicate():
+    database = ArcadeDB.__new__(ArcadeDB)
+    commands = []
+    database.query = lambda sql: [{"@rid": "#30:1"}]
+    database.command = commands.append
+
+    database.add_relationship(
+        "#15:1",
+        "#16:1",
+        "installed_in",
+        0.9,
+        "installed in the detector",
+        "#12:1",
+    )
+
+    assert commands == []
+
+
+def test_add_relationship_creates_missing_edge():
+    database = ArcadeDB.__new__(ArcadeDB)
+    commands = []
+    database.query = lambda sql: []
+    database.command = commands.append
+
+    database.add_relationship(
+        "#15:1",
+        "#16:1",
+        "installed_in",
+        0.9,
+        "installed in the detector",
+        "#12:1",
+    )
+
+    assert len(commands) == 1
+    assert "CREATE EDGE RELATED_TO" in commands[0]
+    assert "predicate = 'installed_in'" in commands[0]
+

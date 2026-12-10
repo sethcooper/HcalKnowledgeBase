@@ -1,3 +1,5 @@
+import pytest
+
 from types import SimpleNamespace
 
 from hcal_kb import pipeline
@@ -41,3 +43,653 @@ def test_process_documents_skips_documents_not_in_manifest(
     )
 
     assert pipeline.process_documents(settings, use_llm=False) == 0
+
+
+def test_process_documents_batches_pending_chunks(
+    monkeypatch, tmp_path
+):
+    class FakeDatabase:
+        def __init__(self, settings):
+            self.completed = []
+            self.next_rid = 1
+
+        def init_schema(self, dimensions):
+            pass
+
+        def upsert_document(self, document):
+            return "#1:1"
+
+        def get_chunk_rid(self, chunk_id):
+            return None
+
+        def insert_chunk(
+            self, document_rid, chunk_id, text, vector, url
+        ):
+            rid = f"#2:{self.next_rid}"
+            self.next_rid += 1
+            return rid
+
+        def is_chunk_llm_complete(self, chunk_rid):
+            return chunk_rid in self.completed
+
+        def upsert_entity(self, name, entity_type, description):
+            return f"entity-{name}"
+
+        def add_mention(self, chunk_rid, entity_rid):
+            pass
+
+        def add_relationship(
+            self, source_rid, target_rid, predicate,
+            confidence, evidence, chunk_rid
+        ):
+            pass
+
+        def mark_chunk_llm_complete(self, chunk_rid):
+            self.completed.append(chunk_rid)
+
+    fake_database = FakeDatabase(None)
+    monkeypatch.setattr(
+        pipeline, "ArcadeDB", lambda settings: fake_database
+    )
+    monkeypatch.setattr(pipeline, "get_client", lambda settings: object())
+    monkeypatch.setattr(
+        pipeline,
+        "successful_crawl_records",
+        lambda database: [{"url": "https://twiki.cern.ch/good"}],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "load_documents",
+        lambda directory: iter([
+            {
+                "url": "https://twiki.cern.ch/good",
+                "title": "Good",
+                "content_hash": "hash",
+                "text": "Document text",
+            }
+        ]),
+    )
+    monkeypatch.setattr(
+        pipeline, "chunk_text", lambda text, size, overlap: ["one", "two"]
+    )
+    monkeypatch.setattr(
+        pipeline, "embed_texts", lambda client, settings, texts: [
+            [0.1], [0.2]
+        ]
+    )
+
+    batch_calls = []
+
+    def fake_extract_batch(client, settings, chunks):
+        batch_calls.append(chunks)
+        return {
+            record["chunk_id"]: {
+                "entities": [],
+                "relationships": [],
+            }
+            for record in chunks
+        }
+
+    monkeypatch.setattr(
+        pipeline, "extract_entities_batch", fake_extract_batch
+    )
+
+    settings = SimpleNamespace(
+        data_dir=tmp_path,
+        embedding_dimensions=1,
+        chunk_size_chars=1000,
+        chunk_overlap_chars=100,
+        llm_batch_size=2,
+    )
+
+    assert pipeline.process_documents(settings, use_llm=True) == 1
+
+    assert len(batch_calls) == 1
+    assert len(batch_calls[0]) == 2
+    assert fake_database.completed == ["#2:1", "#2:2"]
+
+
+def test_process_documents_reuses_existing_chunks_without_embedding(
+    monkeypatch, tmp_path
+):
+    class FakeDatabase:
+        def __init__(self):
+            self.insert_calls = []
+
+        def init_schema(self, dimensions):
+            pass
+
+        def upsert_document(self, document):
+            return "#1:1"
+
+        def get_chunk_rid(self, chunk_id):
+            return "#2:existing"
+
+        def insert_chunk(
+            self, document_rid, chunk_id, text, vector, url
+        ):
+            self.insert_calls.append({
+                "rid": "#2:existing",
+                "chunk_id": chunk_id,
+                "vector": vector,
+            })
+            return "#2:existing"
+
+    fake_database = FakeDatabase()
+
+    monkeypatch.setattr(
+        pipeline, "ArcadeDB", lambda settings: fake_database
+    )
+    monkeypatch.setattr(
+        pipeline, "get_client", lambda settings: object()
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "successful_crawl_records",
+        lambda database: [{"url": "https://twiki.cern.ch/good"}],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "load_documents",
+        lambda directory: iter([
+            {
+                "url": "https://twiki.cern.ch/good",
+                "title": "Good",
+                "content_hash": "hash",
+                "text": "Document text",
+            }
+        ]),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "chunk_text",
+        lambda text, size, overlap: ["existing chunk"],
+    )
+
+    def unexpected_embedding_call(client, settings, texts):
+        raise AssertionError(
+            "Embeddings should not be generated for existing chunks"
+        )
+
+    monkeypatch.setattr(
+        pipeline, "embed_texts", unexpected_embedding_call
+    )
+
+    settings = SimpleNamespace(
+        data_dir=tmp_path,
+        embedding_dimensions=1,
+        chunk_size_chars=1000,
+        chunk_overlap_chars=100,
+    )
+
+    assert pipeline.process_documents(settings, use_llm=False) == 1
+
+    assert len(fake_database.insert_calls) == 1
+    assert fake_database.insert_calls[0]["rid"] == "#2:existing"
+    assert fake_database.insert_calls[0]["vector"] == []
+
+
+def test_process_documents_skips_completed_llm_chunks(
+    monkeypatch, tmp_path
+):
+    class FakeDatabase:
+        def __init__(self):
+            self.marked_complete = []
+
+        def init_schema(self, dimensions):
+            pass
+
+        def upsert_document(self, document):
+            return "#1:1"
+
+        def get_chunk_rid(self, chunk_id):
+            return "#2:already-complete"
+
+        def insert_chunk(
+            self, document_rid, chunk_id, text, vector, url
+        ):
+            return "#2:already-complete"
+
+        def is_chunk_llm_complete(self, chunk_rid):
+            return True
+
+        def mark_chunk_llm_complete(self, chunk_rid):
+            self.marked_complete.append(chunk_rid)
+
+    fake_database = FakeDatabase()
+
+    monkeypatch.setattr(
+        pipeline, "ArcadeDB", lambda settings: fake_database
+    )
+    monkeypatch.setattr(
+        pipeline, "get_client", lambda settings: object()
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "successful_crawl_records",
+        lambda database: [{"url": "https://twiki.cern.ch/good"}],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "load_documents",
+        lambda directory: iter([
+            {
+                "url": "https://twiki.cern.ch/good",
+                "title": "Good",
+                "content_hash": "hash",
+                "text": "Document text",
+            }
+        ]),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "chunk_text",
+        lambda text, size, overlap: ["already processed"],
+    )
+
+    def unexpected_embedding_call(client, settings, texts):
+        raise AssertionError(
+            "Existing chunks should not be re-embedded"
+        )
+
+    def unexpected_extraction_call(client, settings, chunks):
+        raise AssertionError(
+            "Completed chunks should not be sent to Qwen"
+        )
+
+    monkeypatch.setattr(
+        pipeline, "embed_texts", unexpected_embedding_call
+    )
+    monkeypatch.setattr(
+        pipeline, "extract_entities_batch",
+        unexpected_extraction_call,
+    )
+
+    settings = SimpleNamespace(
+        data_dir=tmp_path,
+        embedding_dimensions=1,
+        chunk_size_chars=1000,
+        chunk_overlap_chars=100,
+        llm_batch_size=3,
+    )
+
+    assert pipeline.process_documents(settings, use_llm=True) == 1
+    assert fake_database.marked_complete == []
+
+
+def test_process_documents_preserves_checkpoint_on_later_failure(
+    monkeypatch, tmp_path
+):
+    class FakeDatabase:
+        def __init__(self):
+            self.next_rid = 1
+            self.status = {}
+
+        def init_schema(self, dimensions):
+            pass
+
+        def upsert_document(self, document):
+            return "#1:1"
+
+        def get_chunk_rid(self, chunk_id):
+            return None
+
+        def insert_chunk(
+            self, document_rid, chunk_id, text, vector, url
+        ):
+            rid = f"#2:{self.next_rid}"
+            self.next_rid += 1
+            self.status[rid] = "pending"
+            return rid
+
+        def is_chunk_llm_complete(self, chunk_rid):
+            return self.status[chunk_rid] == "complete"
+
+        def upsert_entity(self, name, entity_type, description):
+            return f"entity-{name}"
+
+        def add_mention(self, chunk_rid, entity_rid):
+            pass
+
+        def add_relationship(
+            self, source_rid, target_rid, predicate,
+            confidence, evidence, chunk_rid
+        ):
+            pass
+
+        def mark_chunk_llm_complete(self, chunk_rid):
+            if chunk_rid == "#2:2":
+                raise RuntimeError("Simulated database failure")
+
+            self.status[chunk_rid] = "complete"
+
+    fake_database = FakeDatabase()
+
+    monkeypatch.setattr(
+        pipeline, "ArcadeDB", lambda settings: fake_database
+    )
+    monkeypatch.setattr(
+        pipeline, "get_client", lambda settings: object()
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "successful_crawl_records",
+        lambda database: [{"url": "https://twiki.cern.ch/good"}],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "load_documents",
+        lambda directory: iter([
+            {
+                "url": "https://twiki.cern.ch/good",
+                "title": "Good",
+                "content_hash": "hash",
+                "text": "Document text",
+            }
+        ]),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "chunk_text",
+        lambda text, size, overlap: ["first chunk", "second chunk"],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "embed_texts",
+        lambda client, settings, texts: [[0.1], [0.2]],
+    )
+
+    extraction_calls = []
+
+    def fake_extract_batch(client, settings, chunks):
+        extraction_calls.append(chunks)
+        return {
+            record["chunk_id"]: {
+                "entities": [],
+                "relationships": [],
+            }
+            for record in chunks
+        }
+
+    monkeypatch.setattr(
+        pipeline, "extract_entities_batch", fake_extract_batch
+    )
+
+    settings = SimpleNamespace(
+        data_dir=tmp_path,
+        embedding_dimensions=1,
+        chunk_size_chars=1000,
+        chunk_overlap_chars=100,
+        llm_batch_size=1,
+    )
+
+    with pytest.raises(
+        RuntimeError, match="Simulated database failure"
+    ):
+        pipeline.process_documents(settings, use_llm=True)
+
+    assert len(extraction_calls) == 2
+    assert fake_database.status == {
+        "#2:1": "complete",
+        "#2:2": "pending",
+    }
+
+
+def test_process_documents_rerun_reuses_completed_chunk(
+    monkeypatch, tmp_path
+):
+    class FakeDatabase:
+        def __init__(self):
+            self.chunks = {}
+            self.llm_status = {}
+            self.embedding_insert_calls = []
+
+        def init_schema(self, dimensions):
+            pass
+
+        def upsert_document(self, document):
+            return "#1:1"
+
+        def get_chunk_rid(self, chunk_id):
+            return self.chunks.get(chunk_id)
+
+        def insert_chunk(
+            self, document_rid, chunk_id, text, vector, url
+        ):
+            self.embedding_insert_calls.append(vector)
+
+            if chunk_id in self.chunks:
+                return self.chunks[chunk_id]
+
+            rid = f"#2:{len(self.chunks) + 1}"
+            self.chunks[chunk_id] = rid
+            self.llm_status[rid] = "pending"
+            return rid
+
+        def is_chunk_llm_complete(self, chunk_rid):
+            return self.llm_status[chunk_rid] == "complete"
+
+        def upsert_entity(self, name, entity_type, description):
+            return f"entity-{name}"
+
+        def add_mention(self, chunk_rid, entity_rid):
+            pass
+
+        def add_relationship(
+            self, source_rid, target_rid, predicate,
+            confidence, evidence, chunk_rid
+        ):
+            pass
+
+        def mark_chunk_llm_complete(self, chunk_rid):
+            self.llm_status[chunk_rid] = "complete"
+
+    fake_database = FakeDatabase()
+
+    monkeypatch.setattr(
+        pipeline, "ArcadeDB", lambda settings: fake_database
+    )
+    monkeypatch.setattr(
+        pipeline, "get_client", lambda settings: object()
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "successful_crawl_records",
+        lambda database: [{"url": "https://twiki.cern.ch/good"}],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "load_documents",
+        lambda directory: iter([
+            {
+                "url": "https://twiki.cern.ch/good",
+                "title": "Good",
+                "content_hash": "hash",
+                "text": "Document text",
+            }
+        ]),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "chunk_text",
+        lambda text, size, overlap: ["one existing chunk"],
+    )
+
+    embedding_calls = []
+
+    def fake_embed_texts(client, settings, texts):
+        embedding_calls.append(texts)
+        return [[0.1]]
+
+    monkeypatch.setattr(
+        pipeline, "embed_texts", fake_embed_texts
+    )
+
+    extraction_calls = []
+
+    def fake_extract_batch(client, settings, chunks):
+        extraction_calls.append(chunks)
+        return {
+            record["chunk_id"]: {
+                "entities": [],
+                "relationships": [],
+            }
+            for record in chunks
+        }
+
+    monkeypatch.setattr(
+        pipeline, "extract_entities_batch", fake_extract_batch
+    )
+
+    settings = SimpleNamespace(
+        data_dir=tmp_path,
+        embedding_dimensions=1,
+        chunk_size_chars=1000,
+        chunk_overlap_chars=100,
+        llm_batch_size=1,
+    )
+
+    # First run: create the chunk, embed it, and extract its knowledge.
+    first_count = pipeline.process_documents(
+        settings, use_llm=True
+    )
+
+    assert first_count == 1
+    assert len(embedding_calls) == 1
+    assert len(extraction_calls) == 1
+    assert list(fake_database.llm_status.values()) == ["complete"]
+
+    # Second run: reuse the existing chunk and its completed checkpoint.
+    second_count = pipeline.process_documents(
+        settings, use_llm=True
+    )
+
+    assert second_count == 1
+
+    # No additional embedding or extraction requests were made.
+    assert len(embedding_calls) == 1
+    assert len(extraction_calls) == 1
+
+    # The existing chunk was passed back to insert_chunk with no new vector.
+    assert fake_database.embedding_insert_calls == [[0.1], []]
+
+    # There is still only one chunk, and its LLM status remains complete.
+    assert len(fake_database.chunks) == 1
+    assert list(fake_database.llm_status.values()) == ["complete"]
+
+
+def test_process_documents_rerun_retries_pending_chunks(
+    monkeypatch, tmp_path
+):
+    class FakeDatabase:
+        def __init__(self):
+            self.status = {"#1:1": "pending"}
+            self.marked_complete = []
+
+        def init_schema(self, dimensions):
+            pass
+
+        def upsert_document(self, document):
+            return "#2:1"
+
+        def get_chunk_rid(self, chunk_id):
+            return "#1:1"
+
+        def insert_chunk(
+            self, document_rid, chunk_id, text, vector, url
+        ):
+            return "#1:1"
+
+        def is_chunk_llm_complete(self, chunk_rid):
+            return self.status[chunk_rid] == "complete"
+
+        def upsert_entity(self, name, entity_type, description):
+            return f"entity-{name}"
+
+        def add_mention(self, chunk_rid, entity_rid):
+            pass
+
+        def add_relationship(
+            self, source_rid, target_rid, predicate,
+            confidence, evidence, chunk_rid
+        ):
+            pass
+
+        def mark_chunk_llm_complete(self, chunk_rid):
+            self.status[chunk_rid] = "complete"
+            self.marked_complete.append(chunk_rid)
+
+    fake_database = FakeDatabase()
+
+    monkeypatch.setattr(
+        pipeline, "ArcadeDB", lambda settings: fake_database
+    )
+    monkeypatch.setattr(
+        pipeline, "get_client", lambda settings: object()
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "successful_crawl_records",
+        lambda database: [{"url": "https://twiki.cern.ch/good"}],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "load_documents",
+        lambda directory: iter([
+            {
+                "url": "https://twiki.cern.ch/good",
+                "title": "Good",
+                "content_hash": "hash",
+                "text": "Document text",
+            }
+        ]),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "chunk_text",
+        lambda text, size, overlap: ["one existing chunk"],
+    )
+
+    def unexpected_embedding_call(client, settings, texts):
+        raise AssertionError(
+            "Embeddings should not be generated for existing chunks"
+        )
+
+    monkeypatch.setattr(
+        pipeline,
+        "embed_texts",
+        unexpected_embedding_call
+    )
+
+    extraction_calls = []
+
+    def fake_extract_batch(client, settings, chunks):
+        extraction_calls.append(chunks)
+        return {
+            record["chunk_id"]: {
+                "entities": [],
+                "relationships": [],
+            }
+            for record in chunks
+        }
+
+    monkeypatch.setattr(
+        pipeline, "extract_entities_batch", fake_extract_batch
+    )
+
+    settings = SimpleNamespace(
+        data_dir=tmp_path,
+        embedding_dimensions=1,
+        chunk_size_chars=1000,
+        chunk_overlap_chars=100,
+        llm_batch_size=1,
+    )
+
+    pipeline.process_documents(settings, use_llm=True)
+
+    assert len(extraction_calls) == 1
+    assert fake_database.status == {
+        "#1:1": "complete"
+    }
+    assert fake_database.marked_complete == ["#1:1"]
+
