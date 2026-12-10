@@ -41,7 +41,7 @@ class CrawlSettings:
     cookie_file: Path
     data_dir: Path
     delay: float = 2.0
-    timeout: int = 30
+    timeout: int = 60
     max_pages: int = 100
     max_redirects: int = 12
 
@@ -123,7 +123,7 @@ class HttpResult:
 class CurlTransport:
     """Curl transport with a private, mutable cookie jar."""
 
-    def __init__(self, cookie_file: Path, timeout: int = 30):
+    def __init__(self, cookie_file: Path, timeout: int = 60):
         self.cookie_file = Path(cookie_file).expanduser()
         self.timeout = timeout
 

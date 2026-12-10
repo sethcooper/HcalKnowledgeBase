@@ -38,6 +38,7 @@ class ArcadeDB:
         self.base = settings.arcadedb_url
         self.database = settings.arcadedb_database
         self.auth = (settings.arcadedb_user, settings.arcadedb_password)
+        LOGGER.info(f"INFO: ArcadeDB: using database {self.database}")
     
     def _post(self, endpoint, sql):
         url = f"{self.base}/api/v1/{endpoint}/{self.database}"
@@ -86,6 +87,7 @@ class ArcadeDB:
             "CREATE PROPERTY Chunk.text IF NOT EXISTS STRING",
             "CREATE PROPERTY Chunk.chunk_id IF NOT EXISTS STRING",
             "CREATE PROPERTY Chunk.document_url IF NOT EXISTS STRING",
+            "CREATE PROPERTY Chunk.llm_status IF NOT EXISTS STRING",
             "CREATE PROPERTY Document.url IF NOT EXISTS STRING",
             "CREATE PROPERTY Document.title IF NOT EXISTS STRING",
             "CREATE PROPERTY Document.content_hash IF NOT EXISTS STRING",
@@ -142,23 +144,49 @@ class ArcadeDB:
 
         return "[" + ", ".join(repr(value) for value in numbers) + "]"
 
+    def get_chunk_rid(self, chunk_id):
+        """Return the existing chunk RID, or None if it does not exist."""
+        rows = self.query(
+            "SELECT FROM Chunk WHERE chunk_id = "
+            f"{sql_literal(chunk_id)}"
+        )
+        if not rows:
+            return None
+        return rows[0]["@rid"]
+
     def insert_chunk(self, document_rid, chunk_id, text, vector, url):
         rid = sql_literal(chunk_id)
-        rows = self.query(f"SELECT FROM Chunk WHERE chunk_id = {rid}")
-        if rows:
-            return rows[0]["@rid"]
+        chunk_rid = self.get_chunk_rid(chunk_id)
 
-        vector_sql = self.embedding_literal(vector)
-        self.command(
-            "CREATE VERTEX Chunk SET "
-            f"chunk_id = {rid}, text = {sql_literal(text)}, "
-            f"document_url = {sql_literal(url)}, embedding = {vector_sql}"
+        if chunk_rid is None:
+            vector_sql = self.embedding_literal(vector)
+            self.command(
+                "CREATE VERTEX Chunk SET "
+                f"chunk_id = {rid}, text = {sql_literal(text)}, "
+                f"document_url = {sql_literal(url)}, "
+                "llm_status = 'pending', "
+                f"embedding = {vector_sql}"
+            )
+            chunk_rows = self.query(
+                f"SELECT FROM Chunk WHERE chunk_id = {rid}"
+            )
+            if not chunk_rows:
+                raise RuntimeError(
+                    f"ArcadeDB did not return newly created chunk {chunk_id}"
+                )
+            chunk_rid = chunk_rows[0]["@rid"]
+
+        # Ensure the document-to-chunk edge exists, including when the
+        # chunk was already present from an earlier run.
+        existing_edges = self.query(
+            "SELECT FROM HAS_CHUNK WHERE out = "
+            f"{document_rid} AND in = {chunk_rid}"
         )
-        chunk_rows = self.query(f"SELECT FROM Chunk WHERE chunk_id = {rid}")
-        chunk_rid = chunk_rows[0]["@rid"]
-        self.command(
-            f"CREATE EDGE HAS_CHUNK FROM {document_rid} TO {chunk_rid}"
-        )
+        if not existing_edges:
+            self.command(
+                f"CREATE EDGE HAS_CHUNK FROM {document_rid} TO {chunk_rid}"
+            )
+
         return chunk_rid
 
     def upsert_entity(self, name, entity_type, description):
@@ -180,20 +208,64 @@ class ArcadeDB:
         )
         return rows[0]["@rid"]
 
+    def is_chunk_llm_complete(self, chunk_rid):
+        """Return True if Qwen extraction completed for this chunk."""
+        rows = self.query(f"SELECT FROM {chunk_rid}")
+        if not rows:
+            raise RuntimeError(
+                f"Cannot find chunk {chunk_rid} in ArcadeDB"
+            )
+        return rows[0].get("llm_status") == "complete"
+
+    def mark_chunk_llm_complete(self, chunk_rid):
+        """Mark a chunk complete after all extraction writes succeed."""
+        self.command(
+            f"UPDATE {chunk_rid} SET llm_status = 'complete'"
+        )
+
     def add_mention(self, chunk_rid, entity_rid):
+        existing = self.query(
+            "SELECT FROM MENTIONS WHERE "
+            f"out = {chunk_rid} AND in = {entity_rid}"
+        )
+        if existing:
+            return
+
         self.command(
             f"CREATE EDGE MENTIONS FROM {chunk_rid} TO {entity_rid}"
         )
 
-    def add_relationship(self, source_rid, target_rid, predicate,
-                         confidence, evidence, chunk_rid):
+    def add_relationship(
+        self,
+        source_rid,
+        target_rid,
+        predicate,
+        confidence,
+        evidence,
+        chunk_rid,
+    ):
+        predicate_sql = sql_literal(predicate)
+        evidence_sql = sql_literal(evidence)
+        chunk_sql = sql_literal(chunk_rid)
+
+        existing = self.query(
+            "SELECT FROM RELATED_TO WHERE "
+            f"out = {source_rid} AND "
+            f"in = {target_rid} AND "
+            f"predicate = {predicate_sql} AND "
+            f"evidence = {evidence_sql} AND "
+            f"evidence_chunk = {chunk_sql}"
+        )
+        if existing:
+            return
+
         self.command(
             "CREATE EDGE RELATED_TO FROM "
             f"{source_rid} TO {target_rid} SET "
-            f"predicate = {sql_literal(predicate)}, "
+            f"predicate = {predicate_sql}, "
             f"confidence = {float(confidence):.4f}, "
-            f"evidence = {sql_literal(evidence)}, "
-            f"evidence_chunk = {sql_literal(chunk_rid)}"
+            f"evidence = {evidence_sql}, "
+            f"evidence_chunk = {chunk_sql}"
         )
 
     def inspect(self, record_type, limit):

@@ -5,13 +5,60 @@ from hcal_kb.arcadedb import ArcadeDB
 from hcal_kb.extract import (
     chunk_text,
     embed_texts,
-    extract_entities,
+    extract_entities_batch,
     get_client,
     load_documents,
 )
 from hcal_kb.prepare import successful_crawl_records
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _store_chunk_extraction(database, chunk_rid, chunk, extracted):
+    """Write one chunk's extracted entities and relationships."""
+    entity_rids = {}
+
+    for entity in extracted.get("entities", []):
+        name = str(entity.get("name", "")).strip()
+        entity_type = str(entity.get("type", "unknown")).strip()
+
+        if not name:
+            continue
+
+        entity_rid = database.upsert_entity(
+            name,
+            entity_type,
+            str(entity.get("description", "")),
+        )
+        entity_rids[name.casefold()] = entity_rid
+        database.add_mention(chunk_rid, entity_rid)
+
+    for relation in extracted.get("relationships", []):
+        source = str(relation.get("source", "")).casefold()
+        target = str(relation.get("target", "")).casefold()
+
+        if source not in entity_rids or target not in entity_rids:
+            continue
+
+        evidence = str(relation.get("evidence", ""))
+        if evidence and evidence not in chunk:
+            LOGGER.warning(
+                "Ignoring relationship with non-local evidence"
+            )
+            continue
+
+        confidence = max(
+            0.0, min(1.0, float(relation.get("confidence", 0.5)))
+        )
+
+        database.add_relationship(
+            entity_rids[source],
+            entity_rids[target],
+            str(relation.get("predicate", "related_to")),
+            confidence,
+            evidence,
+            chunk_rid,
+        )
 
 
 def process_documents(settings, use_llm=True):
@@ -33,7 +80,10 @@ def process_documents(settings, use_llm=True):
         # Never process a stale or manually placed JSON file unless its
         # URL is present in the successful crawl manifest.
         if url not in successful_urls:
-            LOGGER.info("Skipping document not in successful crawl manifest: %s", url)
+            LOGGER.info(
+                "Skipping document not in successful crawl manifest: %s",
+                url,
+            )
             continue
 
         required = ("url", "title", "content_hash", "text")
@@ -42,6 +92,7 @@ def process_documents(settings, use_llm=True):
             continue
 
         document_rid = database.upsert_document(document)
+
         chunks = chunk_text(
             document["text"],
             settings.chunk_size_chars,
@@ -61,16 +112,22 @@ def process_documents(settings, use_llm=True):
 
             chunk_rid = database.get_chunk_rid(chunk_id)
 
-            chunk_records.append({
+            record = {
                 "chunk_id": chunk_id,
                 "text": chunk,
                 "rid": chunk_rid,
-            })
+            }
+            chunk_records.append(record)
 
             if chunk_rid is None:
                 missing_chunks.append(chunk)
 
-        vectors = embed_texts(client, settings, missing_chunks)
+        # Do not make an empty embedding request when every chunk exists.
+        vectors = (
+            embed_texts(client, settings, missing_chunks)
+            if missing_chunks
+            else []
+        )
 
         if len(vectors) != len(missing_chunks):
             raise ValueError(
@@ -100,68 +157,56 @@ def process_documents(settings, use_llm=True):
                     url,
                 )
 
-        for record in chunk_records:
-            chunk = record["text"]
-            chunk_rid = record["rid"]
+        if use_llm:
+            pending_records = [
+                record
+                for record in chunk_records
+                if not database.is_chunk_llm_complete(record["rid"])
+            ]
 
-            if not use_llm:
-                continue
+            batch_size = settings.llm_batch_size
 
-            if database.is_chunk_llm_complete(chunk_rid):
+            for start in range(0, len(pending_records), batch_size):
+                batch_records = pending_records[start:start + batch_size]
+
+                batch_input = [
+                    {
+                        "chunk_id": record["chunk_id"],
+                        "text": record["text"],
+                    }
+                    for record in batch_records
+                ]
+
                 LOGGER.info(
-                    "Skipping completed LLM extraction for chunk %s",
-                    chunk_rid,
+                    "Extracting %d chunks in one LLM request for %s",
+                    len(batch_records),
+                    url,
                 )
-                continue
 
-            LOGGER.info(
-                "Extracting entities and relationships for chunk %s",
-                chunk_rid,
-            )
-
-            extracted = extract_entities(client, settings, chunk)
-            entity_rids = {}
-
-            for entity in extracted.get("entities", []):
-                name = str(entity.get("name", "")).strip()
-                entity_type = str(entity.get("type", "unknown")).strip()
-                if not name:
-                    continue
-
-                entity_rid = database.upsert_entity(
-                    name,
-                    entity_type,
-                    str(entity.get("description", "")),
+                # This validates the complete response before any writes
+                # from this batch are made.
+                results = extract_entities_batch(
+                    client,
+                    settings,
+                    batch_input,
                 )
-                entity_rids[name.casefold()] = entity_rid
-                database.add_mention(chunk_rid, entity_rid)
 
-            for relation in extracted.get("relationships", []):
-                source = str(relation.get("source", "")).casefold()
-                target = str(relation.get("target", "")).casefold()
-                if source not in entity_rids or target not in entity_rids:
-                    continue
+                # Persist and checkpoint each chunk independently. If a
+                # later write fails, earlier completed chunks stay complete.
+                for record in batch_records:
+                    chunk_id = record["chunk_id"]
+                    chunk_rid = record["rid"]
 
-                evidence = str(relation.get("evidence", ""))
-                if evidence and evidence not in chunk:
-                    LOGGER.warning(
-                        "Ignoring relationship with non-local evidence"
+                    extracted = results[chunk_id]
+
+                    _store_chunk_extraction(
+                        database,
+                        chunk_rid,
+                        record["text"],
+                        extracted,
                     )
-                    continue
 
-                confidence = max(
-                    0.0, min(1.0, float(relation.get("confidence", 0.5)))
-                )
-                database.add_relationship(
-                    entity_rids[source],
-                    entity_rids[target],
-                    str(relation.get("predicate", "related_to")),
-                    confidence,
-                    evidence,
-                    chunk_rid,
-                )
-
-            database.mark_chunk_llm_complete(chunk_rid)
+                    database.mark_chunk_llm_complete(chunk_rid)
 
         processed += 1
         LOGGER.info("Processed %s", url)
