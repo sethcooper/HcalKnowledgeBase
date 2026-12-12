@@ -6,6 +6,7 @@ import math
 import httpx
 
 LOGGER = logging.getLogger(__name__)
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def sql_literal(value: str) -> str:

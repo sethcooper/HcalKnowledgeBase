@@ -178,8 +178,9 @@ def process_documents(settings, use_llm=True):
                 ]
 
                 LOGGER.info(
-                    "Extracting %d chunks in one LLM request for %s",
+                    "Extracting %d chunks with id=%s in one LLM request for %s",
                     len(batch_records),
+                    str([batch["chunk_id"] for batch in batch_input]),
                     url,
                 )
 
@@ -207,6 +208,13 @@ def process_documents(settings, use_llm=True):
                     )
 
                     database.mark_chunk_llm_complete(chunk_rid)
+
+                LOGGER.info(
+                    "Finshed extracting %d chunks with id=%s for %s",
+                    len(batch_records),
+                    str([batch["chunk_id"] for batch in batch_input]),
+                    url,
+                )
 
         processed += 1
         LOGGER.info("Processed %s", url)

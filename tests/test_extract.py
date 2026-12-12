@@ -267,3 +267,50 @@ def test_extract_entities_batch_rejects_invalid_json():
             make_settings(),
             [{"chunk_id": "chunk-1", "text": "A passage"}],
         )
+
+
+def test_extract_entities_single_response_mapped_to_correct_chunk_id():
+    content = json.dumps(
+        make_result(
+            entities=[{"name": "QIE", "type": "electronics"}]
+        )
+    )
+    client = FakeClient(content)
+
+    chunks = [
+        {"chunk_id": "chunk-A", "text": "First passage"},
+    ]
+
+    results = extract_entities_batch(
+        client,
+        make_settings(),
+        chunks,
+    )
+
+    assert list(results) == ["chunk-A"]
+    assert results["chunk-A"]["entities"][0]["name"] == "QIE"
+    assert results["chunk-A"]["relationships"] == []
+
+
+def test_extract_entities_single_response_rejects_multiple_results():
+    content = json.dumps({
+        "results": [
+            make_result(
+                entities=[{"name": "QIE", "type": "electronics"}]
+            ),
+            make_result(
+                entities=[{"name": "HCAL", "type": "system"}]
+            ),
+        ]
+    })
+    client = FakeClient(content)
+
+    with pytest.raises(
+        ValueError,
+        match="results for 1 passages",
+    ):
+        extract_entities_batch(
+            client,
+            make_settings(),
+            [{"chunk_id": "chunk-A", "text": "A passage"}],
+        )
