@@ -693,3 +693,163 @@ def test_process_documents_rerun_retries_pending_chunks(
     }
     assert fake_database.marked_complete == ["#1:1"]
 
+
+def test_process_documents_recovers_after_interrupted_run(
+    monkeypatch, tmp_path
+):
+    class FakeDatabase:
+        def __init__(self):
+            self.chunks = {}
+            self.status = {}
+            self.fail_once = True
+
+        def init_schema(self, dimensions):
+            pass
+
+        def upsert_document(self, document):
+            return "#1:1"
+
+        def get_chunk_rid(self, chunk_id):
+            return self.chunks.get(chunk_id)
+
+        def insert_chunk(
+            self, document_rid, chunk_id, text, vector, url
+        ):
+            if chunk_id not in self.chunks:
+                rid = f"#2:{len(self.chunks) + 1}"
+                self.chunks[chunk_id] = rid
+                self.status[rid] = "pending"
+
+            return self.chunks[chunk_id]
+
+        def is_chunk_llm_complete(self, chunk_rid):
+            return self.status[chunk_rid] == "complete"
+
+        def upsert_entity(self, name, entity_type, description):
+            return f"entity-{name}"
+
+        def add_mention(self, chunk_rid, entity_rid):
+            pass
+
+        def add_relationship(
+            self, source_rid, target_rid, predicate,
+            confidence, evidence, chunk_rid
+        ):
+            pass
+
+        def mark_chunk_llm_complete(self, chunk_rid):
+            # Simulate one temporary database failure.
+            if chunk_rid == "#2:2" and self.fail_once:
+                self.fail_once = False
+                raise RuntimeError("Simulated interruption")
+
+            self.status[chunk_rid] = "complete"
+
+    fake_database = FakeDatabase()
+
+    monkeypatch.setattr(
+        pipeline, "ArcadeDB", lambda settings: fake_database
+    )
+    monkeypatch.setattr(
+        pipeline, "get_client", lambda settings: object()
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "successful_crawl_records",
+        lambda database: [
+            {"url": "https://twiki.cern.ch/good"}
+        ],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "load_documents",
+        lambda directory: iter([
+            {
+                "url": "https://twiki.cern.ch/good",
+                "title": "Good",
+                "content_hash": "hash",
+                "text": "Document text",
+            }
+        ]),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "chunk_text",
+        lambda text, size, overlap: [
+            "first chunk",
+            "second chunk",
+        ],
+    )
+
+    embedding_calls = []
+
+    def fake_embed_texts(client, settings, texts):
+        embedding_calls.append(texts)
+        return [[0.1], [0.2]]
+
+    monkeypatch.setattr(
+        pipeline, "embed_texts", fake_embed_texts
+    )
+
+    extraction_calls = []
+
+    def fake_extract_batch(client, settings, chunks):
+        extraction_calls.append(
+            [record["text"] for record in chunks]
+        )
+        return {
+            record["chunk_id"]: {
+                "entities": [],
+                "relationships": [],
+            }
+            for record in chunks
+        }
+
+    monkeypatch.setattr(
+        pipeline, "extract_entities_batch", fake_extract_batch
+    )
+
+    settings = SimpleNamespace(
+        data_dir=tmp_path,
+        embedding_dimensions=1,
+        chunk_size_chars=1000,
+        chunk_overlap_chars=100,
+        llm_batch_size=1,
+    )
+
+    # First run: chunk 1 completes, chunk 2 fails at its checkpoint.
+    with pytest.raises(RuntimeError, match="Simulated interruption"):
+        pipeline.process_documents(settings, use_llm=True)
+
+    assert fake_database.status == {
+        "#2:1": "complete",
+        "#2:2": "pending",
+    }
+
+    assert extraction_calls == [
+        ["first chunk"],
+        ["second chunk"],
+    ]
+
+    # Second run: only the unfinished chunk should be extracted.
+    result = pipeline.process_documents(settings, use_llm=True)
+
+    assert result == 1
+
+    assert extraction_calls == [
+        ["first chunk"],
+        ["second chunk"],
+        ["second chunk"],
+    ]
+
+    # Both chunks are now complete.
+    assert fake_database.status == {
+        "#2:1": "complete",
+        "#2:2": "complete",
+    }
+
+    # Embeddings were generated only during the first run.
+    assert len(embedding_calls) == 1
+
+    # No duplicate chunks were created.
+    assert len(fake_database.chunks) == 2
