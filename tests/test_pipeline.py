@@ -853,3 +853,189 @@ def test_process_documents_recovers_after_interrupted_run(
 
     # No duplicate chunks were created.
     assert len(fake_database.chunks) == 2
+
+
+def test_process_documents_recovers_after_partial_graph_write(
+    monkeypatch, tmp_path
+):
+    class FakeDatabase:
+        def __init__(self):
+            self.chunks = {}
+            self.status = {}
+            self.entities = {}
+            self.mentions = set()
+            self.relationships = set()
+            self.fail_second_mention = True
+
+        def init_schema(self, dimensions):
+            pass
+
+        def upsert_document(self, document):
+            return "#1:1"
+
+        def get_chunk_rid(self, chunk_id):
+            return self.chunks.get(chunk_id)
+
+        def insert_chunk(
+            self, document_rid, chunk_id, text, vector, url
+        ):
+            if chunk_id not in self.chunks:
+                rid = "#2:1"
+                self.chunks[chunk_id] = rid
+                self.status[rid] = "pending"
+            return self.chunks[chunk_id]
+
+        def is_chunk_llm_complete(self, chunk_rid):
+            return self.status[chunk_rid] == "complete"
+
+        def upsert_entity(self, name, entity_type, description):
+            key = (name.casefold(), entity_type.casefold())
+
+            if key not in self.entities:
+                self.entities[key] = f"entity:{name}"
+
+            return self.entities[key]
+
+        def add_mention(self, chunk_rid, entity_rid):
+            # Simulate a database error on the second entity's mention.
+            # The first mention has already been persisted.
+            if (
+                entity_rid == "entity:CMS HCAL"
+                and self.fail_second_mention
+            ):
+                self.fail_second_mention = False
+                raise RuntimeError("Simulated failure adding mention")
+
+            self.mentions.add((chunk_rid, entity_rid))
+
+        def add_relationship(
+            self, source_rid, target_rid, predicate,
+            confidence, evidence, chunk_rid
+        ):
+            key = (
+                source_rid,
+                target_rid,
+                predicate,
+                evidence,
+                chunk_rid,
+            )
+            self.relationships.add(key)
+
+        def mark_chunk_llm_complete(self, chunk_rid):
+            self.status[chunk_rid] = "complete"
+
+    fake_database = FakeDatabase()
+
+    monkeypatch.setattr(
+        pipeline, "ArcadeDB", lambda settings: fake_database
+    )
+    monkeypatch.setattr(
+        pipeline, "get_client", lambda settings: object()
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "successful_crawl_records",
+        lambda database: [{"url": "https://twiki.cern.ch/good"}],
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "load_documents",
+        lambda directory: iter([
+            {
+                "url": "https://twiki.cern.ch/good",
+                "title": "Good",
+                "content_hash": "hash",
+                "text": "Server A runs CMS HCAL",
+            }
+        ]),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "chunk_text",
+        lambda text, size, overlap: ["Server A runs CMS HCAL"],
+    )
+
+    embedding_calls = []
+
+    def fake_embed_texts(client, settings, texts):
+        embedding_calls.append(texts)
+        return [[0.1]]
+
+    monkeypatch.setattr(
+        pipeline, "embed_texts", fake_embed_texts
+    )
+
+    extraction_calls = []
+
+    def fake_extract_batch(client, settings, chunks):
+        extraction_calls.append(chunks)
+
+        return {
+            record["chunk_id"]: {
+                "entities": [
+                    {
+                        "name": "Server A",
+                        "type": "system",
+                        "description": "A server",
+                    },
+                    {
+                        "name": "CMS HCAL",
+                        "type": "system",
+                        "description": "The HCAL system",
+                    },
+                ],
+                "relationships": [
+                    {
+                        "source": "Server A",
+                        "target": "CMS HCAL",
+                        "predicate": "runs",
+                        "confidence": 0.9,
+                        "evidence": "Server A runs CMS HCAL",
+                    }
+                ],
+            }
+            for record in chunks
+        }
+
+    monkeypatch.setattr(
+        pipeline, "extract_entities_batch", fake_extract_batch
+    )
+
+    settings = SimpleNamespace(
+        data_dir=tmp_path,
+        embedding_dimensions=1,
+        chunk_size_chars=1000,
+        chunk_overlap_chars=100,
+        llm_batch_size=1,
+    )
+
+    # First run: the first entity and mention are saved, then the
+    # simulated failure interrupts the second mention write.
+    with pytest.raises(
+        RuntimeError, match="Simulated failure adding mention"
+    ):
+        pipeline.process_documents(settings, use_llm=True)
+
+    assert fake_database.status == {"#2:1": "pending"}
+    assert len(fake_database.entities) == 2
+    assert len(fake_database.mentions) == 1
+    assert len(fake_database.relationships) == 0
+
+    # Second run: the pending chunk is retried. Existing graph data
+    # is reused, and the remaining writes are completed.
+    pipeline.process_documents(settings, use_llm=True)
+
+    assert fake_database.status == {"#2:1": "complete"}
+
+    # No duplicate entities or mention edges were created.
+    assert len(fake_database.entities) == 2
+    assert len(fake_database.mentions) == 2
+
+    # The relationship is written once after the retry succeeds.
+    assert len(fake_database.relationships) == 1
+
+    # The chunk was extracted twice because its first attempt failed.
+    assert len(extraction_calls) == 2
+
+    # The existing chunk was not embedded again on the retry.
+    assert len(embedding_calls) == 1
