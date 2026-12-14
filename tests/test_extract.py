@@ -314,3 +314,49 @@ def test_extract_entities_single_response_rejects_multiple_results():
             make_settings(),
             [{"chunk_id": "chunk-A", "text": "A passage"}],
         )
+
+
+def test_extract_entities_batch_includes_hostname_range_rules():
+    client = FakeClient(json.dumps({
+        "results": [
+            make_result(
+                entities=[
+                    {
+                        "name": "cmsfoo",
+                        "type": "Alias",
+                        "description": (
+                            "Round-robin alias for the public head nodes"
+                        ),
+                    }
+                ]
+            )
+        ]
+    }))
+
+    passage = (
+        "There are currently four public head nodes. "
+        "They are aliased as cmsfoo2[1-4]. "
+        "It is recommended that people use the alias cmsfoo, "
+        "which is a round robin alias across all four head nodes."
+    )
+
+    results = extract_entities_batch(
+        client,
+        make_settings(),
+        [{"chunk_id": "hostname-test", "text": passage}],
+    )
+
+    # Check that the batch prompt contains the hostname guidance.
+    system_prompt = client.chat.completions.calls[0]["messages"][0]["content"]
+
+    assert "hostname patterns/ranges" in system_prompt
+    assert "Do not simplify a hostname pattern" in system_prompt
+    assert "Do not assume an alias and the hosts behind it are the same entity" in system_prompt
+
+    # Check the expected extraction result.
+    entities = results["hostname-test"]["entities"]
+    names = [entity["name"] for entity in entities]
+
+    assert "cmsfoo" in names
+    assert "cmsfoo2[1-4]" not in names
+
