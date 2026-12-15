@@ -18,6 +18,57 @@ from hcal_kb.extract import get_client
 from hcal_kb.pipeline import process_documents
 from hcal_kb.prepare import prepare_documents
 from hcal_kb.retrieval import search_chunks
+from hcal_kb.qa import answer_question
+
+
+def print_answer(result):
+    print(result["question"])
+    print()
+    print(result["answer"])
+
+    sources = result.get("sources", [])
+    if not sources:
+        print("\nNo supporting documents were found.")
+        return
+
+    sources = result.get("sources", [])
+    if not sources:
+        print("\nNo supporting documents were found.")
+        return
+
+    # Group chunks by document URL.
+    grouped = {}
+
+    for source in sources:
+        url = source.get("document_url")
+        title = source.get("document_title") or "Untitled document"
+
+        key = url or title
+
+        if key not in grouped:
+            grouped[key] = {
+                "title": title,
+                "url": url,
+                "source_ids": [],
+            }
+
+        grouped[key]["source_ids"].append(
+            source.get("source_id", "?")
+        )
+
+    print("\nEvidence")
+    print("--------")
+
+    for document in grouped.values():
+        ids = ", ".join(
+            f"[{source_id}]"
+            for source_id in document["source_ids"]
+        )
+
+        print(f"\n{document['title']} {ids}")
+
+        if document["url"]:
+            print(f"  {document['url']}")
 
 
 def main():
@@ -40,9 +91,18 @@ def main():
     inspect_parser.add_argument("--type", default="Document")
     inspect_parser.add_argument("--limit", type=int, default=20)
 
-    search_parser = subparsers.add_parser("search", help="Search the knowledge base using natural language",)
+    search_parser = subparsers.add_parser("search", help="Search the knowledge",)
     search_parser.add_argument("query")
     search_parser.add_argument("--limit", type=int, default=5)
+
+    ask_parser = subparsers.add_parser("ask", help="Answer a question using retrieved documentation from the knowledge base",)
+    ask_parser.add_argument("question")
+    ask_parser.add_argument("--limit", type=int, default=5)
+    ask_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output the raw JSON response",
+    )
 
     args = parser.parse_args()
     settings = load_settings()
@@ -135,12 +195,26 @@ def main():
             args.query,
             limit=args.limit,
         )
-
         print(json.dumps({
             "query": args.query,
             "count": len(results),
             "results": results,
         }, indent=2, ensure_ascii=False, default=str))
+    elif args.command == "ask":
+        result = answer_question(
+            settings,
+            args.question,
+            limit=args.limit,
+        )
+        if args.json:
+            print(json.dumps(
+                result,
+                indent=2,
+                ensure_ascii=False,
+                default=str,
+            ))
+        else:
+            print_answer(result)
     return 0
 
 
