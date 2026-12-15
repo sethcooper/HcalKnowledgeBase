@@ -10,17 +10,33 @@ from hcal_kb.extract import (
     load_documents,
 )
 from hcal_kb.prepare import successful_crawl_records
+from hcal_kb.entity_types import normalize_entity_type
+from hcal_kb.entity_config import (
+    canonicalize_entity,
+    load_known_entities,
+)
 
 LOGGER = logging.getLogger(__name__)
 
 
-def _store_chunk_extraction(database, chunk_rid, chunk, extracted):
+def _store_chunk_extraction(
+    database,
+    chunk_rid,
+    chunk,
+    extracted,
+    known_entities=None,
+):
     """Write one chunk's extracted entities and relationships."""
     entity_rids = {}
+    known_entities = known_entities or {}
 
     for entity in extracted.get("entities", []):
-        name = str(entity.get("name", "")).strip()
-        entity_type = str(entity.get("type", "unknown")).strip()
+        name, entity_type, description = canonicalize_entity(
+            entity.get("name", ""),
+            entity.get("type", "Unknown"),
+            entity.get("description", ""),
+            known_entities,
+        )
 
         if not name:
             continue
@@ -28,7 +44,7 @@ def _store_chunk_extraction(database, chunk_rid, chunk, extracted):
         entity_rid = database.upsert_entity(
             name,
             entity_type,
-            str(entity.get("description", "")),
+            description,
         )
         entity_rids[name.casefold()] = entity_rid
         database.add_mention(chunk_rid, entity_rid)
@@ -65,6 +81,7 @@ def process_documents(settings, use_llm=True):
     client = get_client(settings)
     database = ArcadeDB(settings)
     database.init_schema(settings.embedding_dimensions)
+    known_entities = load_known_entities()
 
     successful_urls = {
         str(record.get("url", "")).strip()
@@ -205,6 +222,7 @@ def process_documents(settings, use_llm=True):
                         chunk_rid,
                         record["text"],
                         extracted,
+                        known_entities,
                     )
 
                     database.mark_chunk_llm_complete(chunk_rid)

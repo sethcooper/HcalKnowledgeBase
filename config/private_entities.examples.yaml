@@ -1,0 +1,5 @@
+# Copy this file to private_entities.yaml.
+# Add locally maintained canonical entity definitions there.
+# Do not commit private infrastructure details.
+
+entities: {}

@@ -3,6 +3,7 @@ import pytest
 from types import SimpleNamespace
 
 from hcal_kb import pipeline
+from hcal_kb.pipeline import _store_chunk_extraction
 
 
 def test_process_documents_skips_documents_not_in_manifest(
@@ -1039,3 +1040,117 @@ def test_process_documents_recovers_after_partial_graph_write(
 
     # The existing chunk was not embedded again on the retry.
     assert len(embedding_calls) == 1
+
+
+def test_store_chunk_extraction_normalizes_entity_types():
+    class FakeDatabase:
+        def __init__(self):
+            self.upserted_entities = []
+            self.mentions = []
+    
+        def upsert_entity(self, name, entity_type, description):
+            self.upserted_entities.append(
+                (name, entity_type, description)
+            )
+            return f"entity-{len(self.upserted_entities)}"
+    
+        def add_mention(self, chunk_rid, entity_rid):
+            self.mentions.append((chunk_rid, entity_rid))
+
+    database = FakeDatabase()
+
+    extracted = {
+        "entities": [
+            {
+                "name": "cmsfoo",
+                "type": "dns_alias",
+                "description": "Round-robin DNS alias",
+            },
+            {
+                "name": "cmsfoo2[1-4]",
+                "type": "hostname-pattern",
+                "description": "Range of public head nodes",
+            },
+            {
+                "name": "QIE",
+                "type": "software",
+                "description": "Example software entity",
+            },
+        ],
+        "relationships": [],
+    }
+
+    _store_chunk_extraction(
+        database,
+        "chunk-1",
+        "A test passage",
+        extracted,
+    )
+
+    assert database.upserted_entities == [
+        ("cmsfoo", "DNS Alias", "Round-robin DNS alias"),
+        (
+            "cmsfoo2[1-4]",
+            "Hostname Pattern",
+            "Range of public head nodes",
+        ),
+        ("QIE", "Software", "Example software entity"),
+    ]
+
+    assert len(database.mentions) == 3
+
+
+def test_store_chunk_extraction_uses_private_entity_definition():
+    class FakeDatabase:
+        def __init__(self):
+            self.entities = []
+            self.mentions = []
+
+        def upsert_entity(self, name, entity_type, description):
+            self.entities.append((name, entity_type, description))
+            return f"entity-{len(self.entities)}"
+
+        def add_mention(self, chunk_rid, entity_rid):
+            self.mentions.append((chunk_rid, entity_rid))
+
+    database = FakeDatabase()
+
+    known_entities = {
+        "cmsfoo": {
+            "name": "cmsfoo",
+            "type": "DNS Alias",
+            "description": "Round-robin alias across four head nodes.",
+        }
+    }
+
+    extracted = {
+        "entities": [
+            {
+                "name": "cmsfoo",
+                "type": "Account",
+                "description": "A user account used for SSH.",
+            }
+        ],
+        "relationships": [],
+    }
+
+    _store_chunk_extraction(
+        database,
+        "chunk-1",
+        "ssh -Y cmsfoo",
+        extracted,
+        known_entities,
+    )
+
+    assert database.entities == [
+        (
+            "cmsfoo",
+            "DNS Alias",
+            "Round-robin alias across four head nodes.",
+        )
+    ]
+
+    assert database.mentions == [
+        ("chunk-1", "entity-1")
+    ]
+

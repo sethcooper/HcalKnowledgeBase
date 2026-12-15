@@ -359,4 +359,8 @@ def test_extract_entities_batch_includes_hostname_range_rules():
 
     assert "cmsfoo" in names
     assert "cmsfoo2[1-4]" not in names
+    assert "Entity-type naming rules:" in system_prompt
+    assert "DNS Alias" in system_prompt
+    assert "Hostname Pattern" in system_prompt
+    assert "Match the spelling and capitalization shown above." in system_prompt
 

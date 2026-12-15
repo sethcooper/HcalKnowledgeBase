@@ -21,6 +21,37 @@ Hostname, alias, and hostname-pattern rules:
   is independently useful as a named technical entity.
 """
 
+ENTITY_TYPE_GUIDANCE = """
+Entity-type naming rules:
+- Use concise, consistent entity-type labels.
+- Use these canonical labels when they accurately describe the entity:
+  Hostname
+  DNS Alias
+  Hostname Pattern
+  Software
+  Script
+  Hardware
+  Service
+  Protocol
+  Configuration File
+  Command
+  Account
+  Person
+  Organization
+  Document
+  Alarm Rule
+- Match the spelling and capitalization shown above.
+- Do not use different capitalization, hyphens, or underscores
+  for the same entity type.
+- Do not force an entity into one of these categories if another
+  type is more accurate. In that case, use a concise, consistent
+  type label.
+- Choose the type supported by the passage, not a more specific
+  type based on assumptions.
+- Keep genuinely different concepts separate. For example,
+  a DNS Alias is not the same entity type as a Hostname.
+"""
+
 
 def get_client(settings):
     if not settings.litellm_base_url or not settings.litellm_api_key:
@@ -79,6 +110,7 @@ Only include facts explicitly supported by the supplied passage.
 Use concise canonical entity names. Do not infer missing facts.
 Evidence must be a short verbatim phrase from the passage.
 If nothing is supported, return empty arrays.
+{ENTITY_TYPE_GUIDANCE}
 {HOSTNAME_EXTRACTION_RULES}
 """
     response = client.chat.completions.create(
@@ -187,6 +219,7 @@ Rules:
 - Evidence must be a short verbatim phrase from the same passage.
 - If a passage supports no entities or relationships, return empty arrays.
 - Do not omit a passage, even if its result is empty.
+{ENTITY_TYPE_GUIDANCE}
 {HOSTNAME_EXTRACTION_RULES}
 """
 

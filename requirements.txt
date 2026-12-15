@@ -7,3 +7,4 @@ tenacity>=8.2,<10
 pytest>=8,<9
 requests
 pytest
+pyyaml
