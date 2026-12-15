@@ -1,0 +1,21 @@
+# Begin with one exact, approved page. Keep host and path scope narrow.
+sources:
+  - name: hcal-twiki
+    start_url: https://twiki.cern.ch/twiki/bin/viewauth/CMS/YourHcalWeb
+    enabled: true
+    allowed_hosts:
+      - twiki.cern.ch
+    allowed_paths:
+      - /twiki/bin/view/CMS/YourHcalWeb
+      - /twiki/bin/viewauth/CMS/YourHcalWeb
+    extractor: html
+    content_selector: "#patternMainContents"
+    auth_hosts:
+      - auth.cern.ch
+
+  # Add the two internal web sources after confirming URLs and crawl policies.
+  # - name: internal-docs-a
+  #   base_url: https://internal.example.cern.ch/docs/
+  #   allowed_hosts: [internal.example.cern.ch]
+  #   allowed_path_prefixes: [/docs/]
+  #   enabled: false
