@@ -99,6 +99,28 @@ def embed_texts(client, settings, texts):
     return vectors
 
 
+
+def embed_query(client, settings, query):
+    """Generate an E5 query embedding for semantic retrieval."""
+    response = client.embeddings.create(
+        model=settings.embedding_model,
+        input=[f"query: {query}"],
+    )
+
+    if not response.data:
+        raise ValueError("Embedding service returned no query vector")
+
+    vector = response.data[0].embedding
+
+    if len(vector) != settings.embedding_dimensions:
+        raise ValueError(
+            "Embedding dimension mismatch: expected "
+            f"{settings.embedding_dimensions}, got {len(vector)}"
+        )
+
+    return vector
+
+
 def extract_entities(client, settings, text):
     system_prompt = f"""
 You extract technical knowledge from CMS HCAL documentation.

@@ -17,6 +17,7 @@ from hcal_kb.crawler import (
 from hcal_kb.extract import get_client
 from hcal_kb.pipeline import process_documents
 from hcal_kb.prepare import prepare_documents
+from hcal_kb.retrieval import search_chunks
 
 
 def main():
@@ -29,15 +30,19 @@ def main():
     subparsers.add_parser("db-init")
     subparsers.add_parser("prepare")
 
-    crawl_parser = subparsers.add_parser("crawl")
+    crawl_parser = subparsers.add_parser("crawl", help="Crawl the configured web sources")
     crawl_parser.add_argument("--config", default="config/sources.yaml")
 
-    process_parser = subparsers.add_parser("process")
+    process_parser = subparsers.add_parser("process", help="Extract the entities and relationships using the configured LLM, and store them in the database")
     process_parser.add_argument("--no-llm", action="store_true")
 
     inspect_parser = subparsers.add_parser("inspect")
     inspect_parser.add_argument("--type", default="Document")
     inspect_parser.add_argument("--limit", type=int, default=20)
+
+    search_parser = subparsers.add_parser("search", help="Search the knowledge base using natural language",)
+    search_parser.add_argument("query")
+    search_parser.add_argument("--limit", type=int, default=5)
 
     args = parser.parse_args()
     settings = load_settings()
@@ -124,6 +129,18 @@ def main():
     elif args.command == "inspect":
         rows = ArcadeDB(settings).inspect(args.type, args.limit)
         print(json.dumps(rows, indent=2, ensure_ascii=False, default=str))
+    elif args.command == "search":
+        results = search_chunks(
+            settings,
+            args.query,
+            limit=args.limit,
+        )
+
+        print(json.dumps({
+            "query": args.query,
+            "count": len(results),
+            "results": results,
+        }, indent=2, ensure_ascii=False, default=str))
     return 0
 
 

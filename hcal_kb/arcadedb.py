@@ -269,6 +269,56 @@ class ArcadeDB:
             f"evidence_chunk = {chunk_sql}"
         )
 
+    
+    def search_chunks(self, query_vector, limit=5):
+        """Return the nearest chunks and their source-document metadata."""
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("Search limit must be an integer")
+
+        if not 1 <= limit <= 50:
+            raise ValueError("Search limit must be between 1 and 50")
+
+        vector_sql = self.embedding_literal(query_vector)
+
+        rows = self.query(
+            "SELECT @rid AS chunk_rid, chunk_id, text, "
+            "document_url, distance "
+            "FROM (SELECT expand(vectorNeighbors("
+            f"'Chunk[embedding]', {vector_sql}, {limit}))) "
+            "ORDER BY distance"
+        )
+
+        results = []
+
+        # Cache document titles so multiple chunks from the same
+        # document do not trigger repeated lookups.
+        titles = {}
+
+        for row in rows:
+            url = row.get("document_url")
+
+            if url not in titles:
+                document_rows = self.query(
+                    "SELECT title FROM Document WHERE url = "
+                    f"{sql_literal(url)}"
+                ) if url else []
+
+                titles[url] = (
+                    document_rows[0].get("title")
+                    if document_rows else None
+                )
+
+            results.append({
+                "chunk_rid": row.get("chunk_rid"),
+                "chunk_id": row.get("chunk_id"),
+                "text": row.get("text", ""),
+                "document_title": titles[url],
+                "document_url": url,
+                "distance": float(row["distance"]),
+            })
+
+        return results
+
     def inspect(self, record_type, limit):
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", record_type):
             raise ValueError("Invalid record type")
