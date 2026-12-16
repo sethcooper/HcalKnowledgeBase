@@ -28,7 +28,7 @@ def load_known_entities(config_path=DEFAULT_CONFIG_PATH):
 
     entities = config.get("entities", {})
 
-    LOGGER.info("Load known entities from config file: {}", config_path)
+    LOGGER.info("Load known entities from config file: %s", config_path)
 
     if not isinstance(entities, dict):
         raise ValueError(
