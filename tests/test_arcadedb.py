@@ -161,3 +161,54 @@ def test_add_relationship_creates_missing_edge():
     assert "CREATE EDGE RELATED_TO" in commands[0]
     assert "predicate = 'installed_in'" in commands[0]
 
+
+def test_init_schema_creates_full_text_index():
+    database = ArcadeDB.__new__(ArcadeDB)
+    commands = []
+    database.command = commands.append
+
+    database.init_schema(1024)
+
+    assert any(
+        "ON Chunk (text) FULL_TEXT" in sql
+        for sql in commands
+    )
+    assert any(
+        "EnglishAnalyzer" in sql
+        for sql in commands
+    )
+
+def test_search_chunks_full_text_uses_index_and_returns_metadata():
+    database = ArcadeDB.__new__(ArcadeDB)
+    calls = []
+
+    def fake_query(sql):
+        calls.append(sql)
+
+        if "SEARCH_INDEX" in sql:
+            return [{
+                "chunk_rid": "#2:1",
+                "chunk_id": "chunk-1",
+                "text": "Bad Data Rates for HBHE.CR35-SL08-Fib6",
+                "document_url": "https://example.org/summary2026",
+                "keyword_score": 2.5,
+            }]
+
+        if "FROM Document" in sql:
+            return [{"title": "Summary of 2026 issues"}]
+
+        raise AssertionError(f"Unexpected SQL: {sql}")
+
+    database.query = fake_query
+
+    results = database.search_chunks_full_text(
+        "bad OR data OR rate",
+        limit=10,
+    )
+
+    assert len(results) == 1
+    assert results[0]["chunk_id"] == "chunk-1"
+    assert results[0]["document_title"] == "Summary of 2026 issues"
+    assert results[0]["keyword_score"] == 2.5
+    assert "SEARCH_INDEX('Chunk[text]'" in calls[0]
+    assert "LIMIT 10" in calls[0]

@@ -4,7 +4,11 @@ import pytest
 
 from hcal_kb.arcadedb import ArcadeDB
 from hcal_kb.extract import embed_query
-from hcal_kb.retrieval import search_chunks
+from hcal_kb.retrieval import (
+    build_keyword_query,
+    reciprocal_rank_fusion,
+    search_chunks,
+)
 
 
 class FakeEmbeddings:
@@ -58,10 +62,14 @@ def test_search_chunks_uses_embedding_and_database():
     class FakeDatabase:
         def __init__(self):
             self.calls = []
-
+    
         def search_chunks(self, vector, limit):
-            self.calls.append((vector, limit))
-            return [{"chunk_id": "chunk-1"}]
+            self.calls.append(("vector", vector, limit))
+            return [{"chunk_id": "chunk-1", "text": "Vector result"}]
+    
+        def search_chunks_full_text(self, query, limit):
+            self.calls.append(("keyword", query, limit))
+            return [{"chunk_id": "chunk-2", "text": "Keyword result"}]
 
     database = FakeDatabase()
     settings = SimpleNamespace(
@@ -77,8 +85,16 @@ def test_search_chunks_uses_embedding_and_database():
         database=database,
     )
 
-    assert results == [{"chunk_id": "chunk-1"}]
-    assert database.calls == [([0.1, 0.2, 0.3], 3)]
+    assert len(results) == 2
+    assert {item["chunk_id"] for item in results} == {
+        "chunk-1",
+        "chunk-2",
+    }
+    
+    assert database.calls == [
+        ("vector", [0.1, 0.2, 0.3], 20),
+        ("keyword", "access OR rsmanager", 20),
+    ]
 
 
 def test_search_chunks_rejects_empty_query():
@@ -135,3 +151,67 @@ def test_arcadedb_search_chunks_returns_source_metadata():
     assert "vectorNeighbors" in calls[0]
     assert "'Chunk[embedding]'" in calls[0]
     assert "FROM Document" in calls[1]
+
+
+def test_build_keyword_query_removes_question_words():
+    result = build_keyword_query(
+        "When was the last time a bad data rate error occurred "
+        "in CMS HCAL?"
+    )
+
+    assert result == (
+        "bad OR data OR rate OR error OR occurred OR cms OR hcal"
+    )
+
+
+def test_build_keyword_query_removes_duplicates():
+    assert build_keyword_query("bad data rate bad data") == (
+        "bad OR data OR rate"
+    )
+
+
+def test_build_keyword_query_returns_empty_for_stop_words():
+    assert build_keyword_query("when was it in the") == ""
+
+
+def test_reciprocal_rank_fusion_combines_both_rankings():
+    vector_results = [
+        {"chunk_id": "chunk-1", "text": "Vector first"},
+        {"chunk_id": "chunk-2", "text": "Vector second"},
+    ]
+
+    keyword_results = [
+        {"chunk_id": "chunk-2", "text": "Keyword first"},
+        {"chunk_id": "chunk-3", "text": "Keyword second"},
+    ]
+
+    results = reciprocal_rank_fusion(
+        vector_results,
+        keyword_results,
+        limit=3,
+    )
+
+    # chunk-2 appears in both lists and should rank first.
+    assert [item["chunk_id"] for item in results] == [
+        "chunk-2",
+        "chunk-1",
+        "chunk-3",
+    ]
+
+    assert results[0]["vector_rank"] == 2
+    assert results[0]["keyword_rank"] == 1
+    assert results[0]["retrieval_score"] > results[1]["retrieval_score"]
+
+
+def test_reciprocal_rank_fusion_respects_limit():
+    results = reciprocal_rank_fusion(
+        [{"chunk_id": f"chunk-{i}"} for i in range(10)],
+        [],
+        limit=3,
+    )
+
+    assert len(results) == 3
+
+
+def test_reciprocal_rank_fusion_handles_empty_results():
+    assert reciprocal_rank_fusion([], [], limit=5) == []

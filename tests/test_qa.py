@@ -42,8 +42,12 @@ class FakeDatabase:
         self.calls = []
 
     def search_chunks(self, vector, limit):
-        self.calls.append((vector, limit))
+        self.calls.append(("vector", vector, limit))
         return self.results
+
+    def search_chunks_full_text(self, query, limit):
+        self.calls.append(("keyword", query, limit))
+        return []
 
 
 def test_answer_question_uses_retrieved_sources():
@@ -95,7 +99,14 @@ def test_answer_question_uses_retrieved_sources():
         chat_call["messages"][1]["content"]
     )
 
-    assert database.calls == [([0.1, 0.2, 0.3], 5)]
+    assert database.calls == [
+        ("vector", [0.1, 0.2, 0.3], 20),
+        (
+            "keyword",
+            "prepare OR rsmanager OR properties OR file",
+            20,
+        ),
+    ]
 
 
 def test_answer_question_returns_message_when_no_results():

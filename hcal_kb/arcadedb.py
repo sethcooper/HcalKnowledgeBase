@@ -69,6 +69,43 @@ class ArcadeDB:
 
         return payload
 
+    def _add_document_titles(self, rows):
+        """Add source-document titles to chunk search results."""
+        results = []
+        titles = {}
+    
+        for row in rows:
+            url = row.get("document_url")
+    
+            if url not in titles:
+                document_rows = self.query(
+                    "SELECT title FROM Document WHERE url = "
+                    f"{sql_literal(url)}"
+                ) if url else []
+    
+                titles[url] = (
+                    document_rows[0].get("title")
+                    if document_rows else None
+                )
+    
+            result = {
+                "chunk_rid": row.get("chunk_rid"),
+                "chunk_id": row.get("chunk_id"),
+                "text": row.get("text", ""),
+                "document_title": titles[url],
+                "document_url": url,
+            }
+    
+            if row.get("distance") is not None:
+                result["distance"] = float(row["distance"])
+    
+            if row.get("keyword_score") is not None:
+                result["keyword_score"] = float(row["keyword_score"])
+    
+            results.append(result)
+    
+        return results
+
     def command(self, sql):
         return self._post("command", sql)
 
@@ -86,6 +123,14 @@ class ArcadeDB:
             "CREATE EDGE TYPE RELATED_TO IF NOT EXISTS",
             "CREATE PROPERTY Chunk.embedding IF NOT EXISTS ARRAY_OF_FLOATS",
             "CREATE PROPERTY Chunk.text IF NOT EXISTS STRING",
+            (
+                "CREATE INDEX IF NOT EXISTS ON Chunk (text) FULL_TEXT "
+                "METADATA {"
+                '"analyzer": '
+                '"org.apache.lucene.analysis.en.EnglishAnalyzer", '
+                '"defaultOperator": "OR"'
+                "}"
+            ),
             "CREATE PROPERTY Chunk.chunk_id IF NOT EXISTS STRING",
             "CREATE PROPERTY Chunk.document_url IF NOT EXISTS STRING",
             "CREATE PROPERTY Chunk.llm_status IF NOT EXISTS STRING",
@@ -288,36 +333,34 @@ class ArcadeDB:
             "ORDER BY distance"
         )
 
-        results = []
+        return self._add_document_titles(rows)
 
-        # Cache document titles so multiple chunks from the same
-        # document do not trigger repeated lookups.
-        titles = {}
 
-        for row in rows:
-            url = row.get("document_url")
+    def search_chunks_full_text(self, query, limit=20):
+        """Search chunks using ArcadeDB's full-text index and BM25 ranking."""
+        query = str(query or "").strip()
 
-            if url not in titles:
-                document_rows = self.query(
-                    "SELECT title FROM Document WHERE url = "
-                    f"{sql_literal(url)}"
-                ) if url else []
+        if not query:
+            return []
 
-                titles[url] = (
-                    document_rows[0].get("title")
-                    if document_rows else None
-                )
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("Search limit must be an integer")
 
-            results.append({
-                "chunk_rid": row.get("chunk_rid"),
-                "chunk_id": row.get("chunk_id"),
-                "text": row.get("text", ""),
-                "document_title": titles[url],
-                "document_url": url,
-                "distance": float(row["distance"]),
-            })
+        if not 1 <= limit <= 50:
+            raise ValueError("Search limit must be between 1 and 50")
 
-        return results
+        rows = self.query(
+            "SELECT @rid AS chunk_rid, chunk_id, text, "
+            "document_url, $score AS keyword_score "
+            "FROM Chunk "
+            "WHERE SEARCH_INDEX('Chunk[text]', "
+            f"{sql_literal(query)}) = true "
+            "ORDER BY keyword_score DESC "
+            f"LIMIT {limit}"
+        )
+
+        return self._add_document_titles(rows)
+
 
     def inspect(self, record_type, limit):
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", record_type):
