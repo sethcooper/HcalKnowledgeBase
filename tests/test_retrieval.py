@@ -5,7 +5,9 @@ import pytest
 from hcal_kb.arcadedb import ArcadeDB
 from hcal_kb.extract import embed_query
 from hcal_kb.retrieval import (
+    build_conjunctive_query,
     build_keyword_query,
+    build_phrase_query,
     reciprocal_rank_fusion,
     search_chunks,
 )
@@ -56,20 +58,38 @@ def test_embed_query_rejects_wrong_dimensions():
         embed_query(client, settings, "Test query")
 
 
-def test_search_chunks_uses_embedding_and_database():
+def test_search_chunks_uses_all_retrieval_methods():
     client = FakeClient([0.1, 0.2, 0.3])
 
     class FakeDatabase:
         def __init__(self):
             self.calls = []
-    
+
         def search_chunks(self, vector, limit):
             self.calls.append(("vector", vector, limit))
-            return [{"chunk_id": "chunk-1", "text": "Vector result"}]
-    
+            return [
+                {"chunk_id": "vector-1", "text": "Vector result"}
+            ]
+
         def search_chunks_full_text(self, query, limit):
-            self.calls.append(("keyword", query, limit))
-            return [{"chunk_id": "chunk-2", "text": "Keyword result"}]
+            self.calls.append(("full_text", query, limit))
+
+            if query.startswith("bad OR"):
+                return [
+                    {"chunk_id": "keyword-1", "text": "Broad result"}
+                ]
+
+            if query == "bad AND data AND rate":
+                return [
+                    {"chunk_id": "conjunctive-1", "text": "Conjunctive result"}
+                ]
+
+            if '"bad data rate"' in query:
+                return [
+                    {"chunk_id": "phrase-1", "text": "Phrase result"}
+                ]
+
+            raise AssertionError(f"Unexpected full-text query: {query}")
 
     database = FakeDatabase()
     settings = SimpleNamespace(
@@ -79,22 +99,36 @@ def test_search_chunks_uses_embedding_and_database():
 
     results = search_chunks(
         settings,
-        "How do I access RSManager?",
-        limit=3,
+        "When was the last time a bad data rate error occurred "
+        "in CMS HCAL?",
+        limit=5,
         client=client,
         database=database,
     )
 
-    assert len(results) == 2
     assert {item["chunk_id"] for item in results} == {
-        "chunk-1",
-        "chunk-2",
+        "vector-1",
+        "keyword-1",
+        "conjunctive-1",
+        "phrase-1",
     }
-    
-    assert database.calls == [
-        ("vector", [0.1, 0.2, 0.3], 20),
-        ("keyword", "access OR rsmanager", 20),
+
+    assert database.calls[0] == (
+        "vector", [0.1, 0.2, 0.3], 20
+    )
+
+    full_text_calls = [
+        call for call in database.calls
+        if call[0] == "full_text"
     ]
+
+    assert len(full_text_calls) == 3
+    assert full_text_calls[0][1] == (
+        "bad OR data OR rate OR error OR occurred OR cms OR hcal"
+    )
+    assert full_text_calls[1][1] == "bad AND data AND rate"
+    assert '"bad data rate"' in full_text_calls[2][1]
+    assert all(call[2] == 20 for call in full_text_calls)
 
 
 def test_search_chunks_rejects_empty_query():
@@ -215,3 +249,52 @@ def test_reciprocal_rank_fusion_respects_limit():
 
 def test_reciprocal_rank_fusion_handles_empty_results():
     assert reciprocal_rank_fusion([], [], limit=5) == []
+
+
+def test_build_conjunctive_query_uses_first_three_meaningful_terms():
+    result = build_conjunctive_query(
+        "When was the last time a bad data rate error occurred "
+        "in CMS HCAL?"
+    )
+
+    assert result == "bad AND data AND rate"
+
+
+def test_build_phrase_query_includes_distinctive_phrase():
+    result = build_phrase_query(
+        "When was the last time a bad data rate error occurred "
+        "in CMS HCAL?"
+    )
+
+    assert '"bad data rate"' in result
+    assert '"data rate error"' in result
+
+
+def test_build_phrase_query_returns_empty_for_one_meaningful_term():
+    assert build_phrase_query("When was it?") == ""
+
+
+def test_build_phrase_query_uses_two_terms_when_only_two_are_available():
+    assert build_phrase_query("bad data") == '"bad data"'
+
+
+def test_reciprocal_rank_fusion_rewards_multiple_retrieval_methods():
+    results = reciprocal_rank_fusion(
+        vector_results=[
+            {"chunk_id": "vector-only"},
+            {"chunk_id": "shared"},
+        ],
+        keyword_results=[
+            {"chunk_id": "keyword-only"},
+        ],
+        limit=5,
+        additional_ranked_lists=[
+            ("conjunctive", [{"chunk_id": "shared"}]),
+            ("phrase", [{"chunk_id": "shared"}]),
+        ],
+    )
+
+    assert results[0]["chunk_id"] == "shared"
+    assert results[0]["vector_rank"] == 2
+    assert results[0]["conjunctive_rank"] == 1
+    assert results[0]["phrase_rank"] == 1

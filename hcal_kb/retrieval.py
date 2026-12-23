@@ -6,7 +6,6 @@ from hcal_kb.arcadedb import ArcadeDB
 from hcal_kb.extract import embed_query, get_client
 
 
-# Common question words that add little value to keyword retrieval.
 _STOP_WORDS = {
     "a", "about", "after", "all", "also", "an", "and", "are", "as",
     "at", "be", "been", "before", "being", "between", "but", "by",
@@ -19,17 +18,54 @@ _STOP_WORDS = {
 }
 
 
-def build_keyword_query(query):
-    """Build a safe Lucene OR query from meaningful words in a question."""
+def _meaningful_terms(query):
+    """Return ordered, unique terms after removing common question words."""
     terms = re.findall(r"[a-zA-Z0-9]+", str(query).casefold())
 
-    # Preserve order while removing duplicates and common question words.
-    terms = list(dict.fromkeys(
+    return list(dict.fromkeys(
         term for term in terms
         if term not in _STOP_WORDS and len(term) > 1
     ))
 
-    return " OR ".join(terms)
+
+def build_keyword_query(query):
+    """Build a broad Lucene OR query from meaningful words."""
+    return " OR ".join(_meaningful_terms(query))
+
+
+def build_conjunctive_query(query, max_terms=3):
+    """Require the first few meaningful terms to occur in a result.
+
+    Limiting the conjunction avoids requiring every word in a natural-
+    language question to appear in the source passage.
+    """
+    terms = _meaningful_terms(query)[:max_terms]
+    return " AND ".join(terms)
+
+
+def build_phrase_query(query, phrase_length=3, max_phrases=5):
+    """Build an OR query of short, ordered phrases from the question.
+
+    Short phrases are more tolerant of extra words in the question than
+    one long phrase. For example, a question containing "bad data rate
+    error occurred" produces "bad data rate" as one of its candidates.
+    """
+    terms = _meaningful_terms(query)
+
+    if len(terms) < 2:
+        return ""
+
+    phrase_length = max(2, min(int(phrase_length), len(terms)))
+
+    phrases = [
+        " ".join(terms[index:index + phrase_length])
+        for index in range(len(terms) - phrase_length + 1)
+    ]
+
+    # Preserve question order and avoid repeated phrase searches.
+    phrases = list(dict.fromkeys(phrases))[:max_phrases]
+
+    return " OR ".join(f'"{phrase}"' for phrase in phrases)
 
 
 def reciprocal_rank_fusion(
@@ -37,14 +73,22 @@ def reciprocal_rank_fusion(
     keyword_results,
     limit,
     rrf_k=60,
+    additional_ranked_lists=None,
 ):
-    """Merge ranked result lists using Reciprocal Rank Fusion."""
+    """Merge ranked result lists using Reciprocal Rank Fusion.
+
+    additional_ranked_lists is an optional list of (name, results) pairs.
+    Each list contributes independently to the fused score.
+    """
     combined = {}
 
-    for method, results in (
+    ranked_lists = [
         ("vector", vector_results),
         ("keyword", keyword_results),
-    ):
+    ]
+    ranked_lists.extend(additional_ranked_lists or [])
+
+    for method, results in ranked_lists:
         for rank, result in enumerate(results, start=1):
             key = result.get("chunk_id") or result.get("chunk_rid")
 
@@ -75,18 +119,7 @@ def reciprocal_rank_fusion(
 
 
 def search_chunks(settings, query, limit=5, client=None, database=None):
-    """Search using dense vectors and full-text keyword retrieval.
-
-    Args:
-        settings: HCAL knowledge-base settings.
-        query: Natural-language search question.
-        limit: Maximum number of final chunks to return.
-        client: Optional embedding client, useful for testing.
-        database: Optional ArcadeDB instance, useful for testing.
-
-    Returns:
-        A ranked list of chunks with source metadata and retrieval scores.
-    """
+    """Search using vectors and complementary full-text queries."""
     query = str(query or "").strip()
 
     if not query:
@@ -104,8 +137,8 @@ def search_chunks(settings, query, limit=5, client=None, database=None):
     if database is None:
         database = ArcadeDB(settings)
 
-    # Retrieve more candidates than we ultimately return. This gives
-    # either retrieval method a chance to contribute useful results.
+    # Retrieve more candidates than we ultimately return, so that
+    # useful results from any one retrieval method can contribute.
     candidate_limit = min(50, max(20, limit * 4))
 
     query_vector = embed_query(client, settings, query)
@@ -115,16 +148,30 @@ def search_chunks(settings, query, limit=5, client=None, database=None):
     )
 
     keyword_query = build_keyword_query(query)
-    keyword_results = []
+    conjunctive_query = build_conjunctive_query(query)
+    phrase_query = build_phrase_query(query)
 
-    if keyword_query:
-        keyword_results = database.search_chunks_full_text(
-            keyword_query,
-            candidate_limit,
+    keyword_results = (
+        database.search_chunks_full_text(keyword_query, candidate_limit)
+        if keyword_query else []
+    )
+    conjunctive_results = (
+        database.search_chunks_full_text(
+            conjunctive_query, candidate_limit
         )
+        if conjunctive_query else []
+    )
+    phrase_results = (
+        database.search_chunks_full_text(phrase_query, candidate_limit)
+        if phrase_query else []
+    )
 
     return reciprocal_rank_fusion(
         vector_results,
         keyword_results,
         limit,
+        additional_ranked_lists=[
+            ("conjunctive", conjunctive_results),
+            ("phrase", phrase_results),
+        ],
     )

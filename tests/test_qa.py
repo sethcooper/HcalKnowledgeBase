@@ -106,6 +106,16 @@ def test_answer_question_uses_retrieved_sources():
             "prepare OR rsmanager OR properties OR file",
             20,
         ),
+        (
+            "keyword",
+            "prepare AND rsmanager AND properties",
+            20,
+        ),
+        (
+            "keyword",
+            '"prepare rsmanager properties" OR "rsmanager properties file"',
+            20,
+        ),
     ]
 
 
