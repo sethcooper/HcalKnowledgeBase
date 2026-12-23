@@ -1,0 +1,10 @@
+sources:
+  - name: hcal-operations-mkdocs
+    start_url: https://cmshcal.docs.cern.ch/
+    enabled: true
+    allowed_hosts:
+      - cmshcal.docs.cern.ch
+    allowed_paths:
+      - /
+    auth_hosts:
+      - auth.cern.ch
