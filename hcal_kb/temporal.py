@@ -16,6 +16,11 @@ _BETWEEN_RE = re.compile(
 _BOUNDED_YEAR_RE = re.compile(
     rf"\b(since|from|after|before|until|till)\s+{_YEAR}\b"
 )
+# LHC runs in whole calendar years, so that commissioning is included.
+# Only 1 to 3 match: "run 400895" is a CMS run number.
+_LHC_RUN_RE = re.compile(r"\b(?:lhc\s+)?run[\s-]?([123])\b(?![.\d])")
+_LHC_RUN_YEARS = {1: (2009, 2013), 2: (2015, 2018), 3: (2022, 2026)}
+
 _YEAR_RE = re.compile(rf"\b{_YEAR}\b")
 _NAMED_YEAR_RE = re.compile(r"\b(this|last|previous)\s+year\b")
 _PERIOD_RE = re.compile(
@@ -85,11 +90,17 @@ def parse_temporal_question(question, today=None):
             text = f"{text[:match.start()]} {text[match.end():]}"
         return match
 
+    if match := take(_LHC_RUN_RE):
+        first, last = _LHC_RUN_YEARS[int(match.group(1))]
+        start, end = date(first, 1, 1), date(last, 12, 31)
+
+    # A year is more precise than an LHC run, so it takes precedence.
     if match := take(_BETWEEN_RE):
         first, last = sorted(map(int, match.groups()))
         start, end = date(first, 1, 1), date(last, 12, 31)
     elif match := take(_BOUNDED_YEAR_RE):
         word, year = match.group(1), int(match.group(2))
+        start = end = None
         if word in ("since", "from"):
             start = date(year, 1, 1)
         elif word == "after":
@@ -103,7 +114,7 @@ def parse_temporal_question(question, today=None):
         start, end = date(year, 1, 1), date(year, 12, 31)
     elif match := take(_PERIOD_RE):
         days = int(match.group(1) or 1) * _PERIOD_DAYS[match.group(2)]
-        start = today - timedelta(days=days)
+        start, end = today - timedelta(days=days), None
     elif match := take(_YEAR_RE):
         year = int(match.group(1))
         start, end = date(year, 1, 1), date(year, 12, 31)

@@ -246,10 +246,10 @@ def test_summary_lists_missing_pages_and_totals():
         {**_run({}), "id": "open"},
     ])
 
-    assert "page not found" in output
-    assert "Pages found:     0 of 1" in output
+    assert f"not retrieved: {SUMMARY_2026}" in " ".join(output.split())
+    assert "Pages used:      0 of 1" in output
     assert "Answers correct: 1 of 1" in output
-    assert "Nothing to check yet for: open" in output
+    assert "Not scored yet: open" in output
 
 
 def test_compare_reports_changes():
@@ -271,3 +271,76 @@ def test_load_run_rejects_earlier_format(tmp_path):
 
     with pytest.raises(SystemExit, match="run the evaluation again"):
         evaluate.load_run(path)
+
+
+def test_twiki_view_and_viewauth_are_the_same_page():
+    pages = evaluate.score_retrieval(
+        {"sources": ["https://twiki.cern.ch/twiki/bin/viewauth/CMS/Topic"]},
+        [{"document_url": "https://twiki.cern.ch/twiki/bin/view/CMS/Topic"}],
+    )
+
+    assert pages[0]["rank"] == 1
+
+
+@pytest.mark.parametrize(
+    "expected, reason",
+    [
+        ("https://example.org/known/", "in the database, but not retrieved"),
+        (
+            "https://example.org/unknown/",
+            "NOT IN THE DATABASE, so it was not crawled or processed",
+        ),
+        (
+            "https://example.org/new/known/",
+            "similar: https://example.org/known/",
+        ),
+        (
+            {"url": SUMMARY_2026, "text": "missing words"},
+            "page retrieved, but not the expected passage",
+        ),
+    ],
+)
+def test_missing_pages_are_explained(expected, reason):
+    pages = evaluate.score_retrieval(
+        {"sources": [expected]}, SOURCES,
+        ["https://example.org/known/", SUMMARY_2025, SUMMARY_2026],
+    )
+
+    assert pages[0]["rank"] == 0
+    assert reason in pages[0]["reason"]
+
+
+@pytest.mark.parametrize("met, status", [(True, "ok"), (False, "wrong")])
+def test_accepted_answer_is_enough_to_score(met, status):
+    result = evaluate.run_question(
+        lambda question, limit: {"answer": "New", "sources": []},
+        None,
+        {"id": "q", "question": "Q?"},
+        5,
+        compare_with=lambda question, answer: [
+            {"point": "Agrees", "met": met, "reason": "why"}
+        ],
+    )
+
+    assert evaluate.answer_status(result) == status
+
+
+def test_accept_adds_answers_and_keeps_others(tmp_path):
+    path = tmp_path / "accepted.yaml"
+    path.write_text("other: Kept\n")
+    answer = "Run `x`:\n\n- **é** <host> [S1]"
+
+    evaluate.accept({"results": [{"id": "q", "answer": answer}]}, ["q"], path)
+
+    assert evaluate.load_accepted(path) == {"other": "Kept", "q": answer}
+
+
+@pytest.mark.parametrize("name", ["missing", "failed"])
+def test_accept_rejects_unusable_answers(tmp_path, name):
+    path = tmp_path / "accepted.yaml"
+
+    with pytest.raises(ValueError, match=name):
+        evaluate.accept(
+            {"results": [{"id": "failed", "answer": ""}]}, [name], path
+        )
+    assert not path.exists()

@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -20,6 +21,32 @@ def successful_crawl_records(database):
         "SELECT url, raw_path FROM CrawlManifest "
         "WHERE status = 'success'"
     )
+
+
+def flatten_tables(content):
+    """Turn each data table into one line of text per row.
+
+    Returns a line per table with its nearest heading and number of rows.
+    Tables without column names, or containing tables, are layout: skip them.
+    """
+    counts = []
+
+    for table in content.select("table:has(th):not(:has(table))"):
+        rows = [
+            [cell.get_text(" ", strip=True) for cell in row(["th", "td"])]
+            for row in table("tr")
+        ]
+        total = sum(1 for row in table("tr") if row.find("td"))
+        heading = table.find_previous(re.compile(r"^h[1-6]$"))
+        name = heading.get_text(" ", strip=True) if heading else "Table"
+        name = name.rstrip(" ¶")  # MkDocs adds a link to each heading
+
+        counts.append(f"{name}: {total} table rows")
+        table.replace_with(
+            "\n" + "\n".join(" | ".join(row) for row in rows) + "\n"
+        )
+
+    return counts
 
 
 def extract_html_text(url, body, content_selector=None):
@@ -59,7 +86,9 @@ def extract_html_text(url, body, content_selector=None):
     ):
         element.decompose()
 
-    text = content.get_text("\n", strip=True)
+    # Put the row counts first, next to the title, so they are found easily.
+    counts = flatten_tables(content)
+    text = "\n".join([*counts, content.get_text("\n", strip=True)])
     lines = [line.strip() for line in text.splitlines()]
     text = "\n".join(line for line in lines if line)
 

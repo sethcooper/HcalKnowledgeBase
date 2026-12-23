@@ -1,0 +1,49 @@
+# Copy to config/eval_questions.yaml, which is not committed, and fill in
+# answers that you have checked on the pages yourself.
+#
+# The easiest way to score an answer is not to describe it here at all: run
+# the evaluation, read the answer, and if it is good, accept it with
+#   python -m scripts.evaluate --accept data/evaluation/RUN.json ID
+# Later answers are then compared with it by an LLM, whatever their wording.
+#
+# Every field except id and question is optional. Use whichever fit:
+#
+#   sources:   pages that ask must find. ALL of them are needed. Give the full
+#              address. For "either of these is fine", use a nested list.
+#              To require a certain passage, use url and text (words in it).
+#   points:    what the answer must say, in your own words. An LLM checks
+#              the meaning, so the answer may be worded differently. One
+#              fact per point works best.
+#   dates:     dates that the answer must state, in any common format.
+#   contains:  exact words the answer must contain, for numbers, host names
+#              and commands. Use a nested list for alternatives.
+#   excludes:  exact words the answer must not contain.
+#   note:      a reminder for you; shown, but not used in scoring.
+
+# A single fact: check it exactly.
+- id: example-last
+  question: When was the last time the example problem occurred?
+  sources:
+    - url: https://example.org/doc/summary2026/
+      text: example fiber
+  dates: [2026-01-31]
+
+# An answer that combines several pages: list the pages and the points.
+- id: example-fix
+  question: How do we fix the example problem?
+  sources:
+    - https://example.org/doc/troubleshooting/
+    # Either of these two pages is enough.
+    - - https://example.org/doc/contacts/
+      - https://twiki.example.org/bin/view/Example/Contacts
+  points:
+    - Mask the fiber if a power cycle does not help
+    - Tell the run coordinator before masking
+  contains:
+    - [mask-fiber, mask_fiber]
+
+# No particular page is needed: leave sources out.
+- id: example-open
+  question: What are common causes of the example problem?
+  points:
+    - A dirty or broken optical fiber is a possible cause

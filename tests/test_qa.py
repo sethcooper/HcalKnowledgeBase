@@ -310,3 +310,60 @@ def test_answer_question_uses_undated_lists_alone():
     assert result["sources"][0]["undated_year"] == 2026
     prompt = client.chat.completions.calls[0]["messages"][1]["content"]
     assert "No dated incident matched" in prompt
+
+
+class FakeTableDatabase(FakeTemporalDatabase):
+    """Finds two pages with tables, of which only chunk-9 has years."""
+
+    def search_chunks_full_text(self, query, limit=20):
+        if query.startswith('"table rows"'):
+            return [
+                {**_chunk(8), "text": "Limits: 3 table rows BV limits"},
+                {
+                    **_chunk(9),
+                    "text": "2024: 40 table rows 2025: 51 table rows BV",
+                },
+            ]
+        return super().search_chunks_full_text(query, limit)
+
+
+def test_count_question_puts_table_counts_first():
+    client = FakeClient("51 [S1]")
+
+    result = answer_question(
+        TEMPORAL_SETTINGS,
+        "How many wrong bias voltage issues did we have in 2025?",
+        client=client,
+        database=FakeTableDatabase([_chunk(1, "2025-05-03"), _chunk(9, "2025-05-01")]),
+    )
+
+    assert result["retrieval"] == "incidents+tables"
+    # Not repeated, although the incident search also returned it.
+    assert [item["chunk_id"] for item in result["sources"]] == [
+        "chunk-9", "chunk-1",
+    ]
+    prompt = client.chat.completions.calls[0]["messages"][1]["content"]
+    assert "Summary of 2026 issues: 51 rows for 2025" in prompt
+    assert "40 rows" not in prompt
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How many channels does HBHE have?",
+        "What was the last bad data rate in 2025?",
+        "How many bad data rate issues were there in the past 400 days?",
+    ],
+)
+def test_other_questions_do_not_use_table_counts(question):
+    result = answer_question(
+        TEMPORAL_SETTINGS,
+        question,
+        client=FakeClient("2025-05-03 [S1]"),
+        database=FakeTableDatabase([_chunk(1, "2025-05-03")]),
+    )
+
+    assert "tables" not in result["retrieval"]
+    assert "chunk-9" not in [
+        item["chunk_id"] for item in result["sources"]
+    ]

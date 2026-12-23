@@ -1,9 +1,12 @@
 """Grounded question answering for the HCAL knowledge base."""
 
+import re
+
 from hcal_kb.extract import get_client
 from hcal_kb.retrieval import (
     search_chunks,
     search_incidents,
+    search_table_counts,
     search_undated_incidents,
 )
 from hcal_kb.temporal import parse_temporal_question
@@ -15,6 +18,33 @@ MAX_COUNTED_INCIDENTS = 500
 
 # Undated year-long lists shown in addition to the dated incidents.
 MAX_UNDATED_SOURCES = 2
+
+
+_COUNT_RE = re.compile(
+    r"\bhow\s+(?:many|often)\b|\bnumber\s+of\b", re.IGNORECASE
+)
+
+
+def _table_note(tables):
+    """Tell the LLM how many rows each table has."""
+    counts = "\n".join(
+        f"- {table.get('document_title')}: "
+        + ", ".join(
+            f"{count} rows for {year}"
+            for year, count in sorted(table["table_rows"].items())
+        )
+        for table in tables
+    )
+    return (
+        f"These pages have tables for the period asked about. Their rows "
+        f"were counted exactly:\n{counts}\n"
+        f"If such a table lists what was asked, possibly under another name, "
+        f"with one row per occurrence, answer with its number of rows and "
+        f"say which table it comes from. Do not count rows yourself, because "
+        f"only part of the table is shown. Do not add incidents from other "
+        f"passages to that number, but mention them separately if relevant. "
+        f"Ignore tables about something else."
+    )
 
 
 def _dated_note(incidents, shown, newest_first):
@@ -95,6 +125,43 @@ def _retrieve(settings, question, limit, client, database):
     return "general", results, note
 
 
+def _add_table_counts(settings, question, retrieved, database):
+    """Put tables for the period of the question before the other results.
+
+    Without a period nothing is added: "how many channels does HBHE have" is
+    answered by a page that says so, not by counting the rows of a table.
+    """
+    period = parse_temporal_question(question)
+
+    if not period or not (period.start_date or period.end_date):
+        return retrieved
+
+    # Rows are counted per year, which says nothing about "the past week".
+    if (
+        not (period.start_date or "-01-01").endswith("-01-01")
+        or not (period.end_date or "-12-31").endswith("-12-31")
+    ):
+        return retrieved
+
+    method, results, note = retrieved
+    tables = search_table_counts(
+        settings,
+        question,
+        start_date=period.start_date,
+        end_date=period.end_date,
+        database=database,
+    )
+
+    if not tables:
+        return retrieved
+
+    known = {table["chunk_id"] for table in tables}
+    others = [item for item in results if item.get("chunk_id") not in known]
+    notes = [_table_note(tables)] + ([note] if note else [])
+
+    return f"{method}+tables", tables + others, "\n\n".join(notes)
+
+
 def answer_question(
     settings,
     question,
@@ -109,8 +176,12 @@ def answer_question(
     Matching undated year-long lists are added after the dated incidents,
     on top of limit, and have an undated_year instead of an incident_date.
 
-    Returns a dictionary containing the question, answer, retrieval
-    method ("incidents" or "general"), and sources.
+    "How many" questions about a period also get up to two pages with a
+    table for that period, placed first and on top of limit.
+
+    Returns a dictionary containing the question, answer, retrieval method
+    ("incidents" or "general", with "+tables" if row counts were added),
+    and sources.
     """
     question = str(question or "").strip()
 
@@ -121,9 +192,14 @@ def answer_question(
     if client is None:
         client = get_client(settings)
 
-    retrieval, results, note = _retrieve(
-        settings, question, limit, client, database
-    )
+    retrieved = _retrieve(settings, question, limit, client, database)
+
+    if _COUNT_RE.search(question):
+        retrieved = _add_table_counts(
+            settings, question, retrieved, database
+        )
+
+    retrieval, results, note = retrieved
 
     if not results:
         return {

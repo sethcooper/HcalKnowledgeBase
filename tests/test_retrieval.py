@@ -9,10 +9,13 @@ from hcal_kb.retrieval import (
     build_incident_queries,
     build_keyword_query,
     build_phrase_query,
+    build_table_count_query,
     reciprocal_rank_fusion,
     search_chunks,
     search_incidents,
+    search_table_counts,
     search_undated_incidents,
+    table_rows_by_year,
 )
 
 
@@ -450,3 +453,62 @@ def test_search_undated_incidents_filters_and_sorts_by_year(
 
     assert [item["undated_year"] for item in results] == expected
     assert set(database.queries) == {'"bad data rate"'}
+
+
+@pytest.mark.parametrize(
+    "question, expected",
+    [
+        (
+            "How many wrong bias voltage issues did we have in 2025?",
+            '"table rows" AND ("bias voltage" OR bv)',
+        ),
+        (
+            "How many BV upsets were there?",
+            '"table rows" AND ("bias voltage" OR bv)',
+        ),
+        (
+            "How many bad fibers did we have in 2025?",
+            '"table rows" AND (bad OR fibers)',
+        ),
+        ("How many issues did we have in 2025?", ""),
+    ],
+)
+def test_build_table_count_query(question, expected):
+    assert build_table_count_query(question) == expected
+
+
+@pytest.mark.parametrize(
+    "start, end, expected",
+    [
+        (None, None, {2024: 40, 2025: 53, 2026: 9}),
+        ("2025-01-01", "2025-12-31", {2025: 53}),
+        ("2025-06-01", None, {2025: 53, 2026: 9}),
+        ("2022-01-01", "2023-12-31", {}),
+    ],
+)
+def test_table_rows_by_year(start, end, expected):
+    # Line breaks are stored as spaces. Two tables for 2025 are added up.
+    text = (
+        "2024: 40 table rows 2025: 51 table rows 2025 (HF): 2 table rows "
+        "Limits: 7 table rows 2026: 9 table rows Upsets in 2023"
+    )
+
+    assert table_rows_by_year(text, start, end) == expected
+
+
+def test_search_table_counts_looks_beyond_the_first_matches():
+    class Database:
+        def search_chunks_full_text(self, query, limit):
+            assert limit == 50
+            return [
+                {"chunk_id": f"other-{index}", "text": "BV: 3 table rows"}
+                for index in range(20)
+            ] + [{"chunk_id": "upsets", "text": "2025: 51 table rows BV"}]
+
+    results = search_table_counts(
+        SimpleNamespace(), "how many BV issues in 2025?",
+        "2025-01-01", "2025-12-31", database=Database(),
+    )
+
+    assert [item["chunk_id"] for item in results] == ["upsets"]
+    assert results[0]["table_rows"] == {2025: 51}

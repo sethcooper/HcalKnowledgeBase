@@ -35,6 +35,18 @@ _INCIDENT_FILLER_WORDS = {
 }
 
 
+# Pages often use the short form where a question uses the long one.
+_ABBREVIATIONS = {
+    "bias voltage": "bv",
+    "high voltage": "hv",
+    "low voltage": "lv",
+}
+
+
+# A table below a heading with a year, as counted by prepare.flatten_tables.
+_YEAR_ROWS_RE = re.compile(r"\b(20\d\d)\b[^:]{0,40}: (\d+) table rows\b")
+
+
 def _validate_limit(limit, maximum):
     if isinstance(limit, bool) or not isinstance(limit, int):
         raise ValueError("Search limit must be an integer")
@@ -196,6 +208,74 @@ def search_chunks(settings, query, limit=5, client=None, database=None):
             ("phrase", phrase_results),
         ],
     )
+
+
+def build_table_count_query(query):
+    """Build a query for pages that state how many rows their tables have.
+
+    These start with lines such as "2025: 51 table rows", which are written
+    by prepare.flatten_tables. If the query names something with a known
+    abbreviation, only that is searched for. Otherwise any one word is
+    enough, because tables rarely repeat the wording of a question. A year
+    is not: it would match every table with a 2025 section.
+    """
+    words = [
+        term for term in _meaningful_terms(query)
+        if term not in _INCIDENT_FILLER_WORDS
+        and not re.fullmatch(r"20\d\d", term)
+    ]
+    text = f" {' '.join(words)} "
+    subjects = [
+        subject
+        for name, short in _ABBREVIATIONS.items()
+        if f" {name} " in text or f" {short} " in text
+        for subject in (f'"{name}"', short)
+    ] or words
+
+    return f'"table rows" AND ({" OR ".join(subjects)})' if subjects else ""
+
+
+def table_rows_by_year(text, start_date=None, end_date=None):
+    """Read lines such as "2025: 51 table rows" as {2025: 51}.
+
+    Only years within the period are returned.
+    """
+    first = int(start_date[:4]) if start_date else 0
+    last = int(end_date[:4]) if end_date else 9999
+    rows = {}
+
+    for year, count in _YEAR_ROWS_RE.findall(str(text or "")):
+        if first <= int(year) <= last:
+            rows[int(year)] = rows.get(int(year), 0) + int(count)
+
+    return rows
+
+
+def search_table_counts(
+    settings, query, start_date=None, end_date=None, limit=2, database=None
+):
+    """Find pages about a subject that have a table for a year in the period.
+
+    Results carry table_rows, the number of rows for each of those years.
+    """
+    count_query = build_table_count_query(query)
+
+    if not count_query:
+        return []
+
+    if database is None:
+        database = ArcadeDB(settings)
+
+    results = []
+
+    # Many pages have some table and mention the subject, so look at all of
+    # them before deciding which have a table for the right year.
+    for item in database.search_chunks_full_text(count_query, 50):
+        rows = table_rows_by_year(item.get("text"), start_date, end_date)
+        if rows:
+            results.append({**item, "table_rows": rows})
+
+    return results[:limit]
 
 
 def build_incident_queries(query):

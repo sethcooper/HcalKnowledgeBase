@@ -151,3 +151,38 @@ def test_extract_html_text_supports_custom_selector():
 
     assert "Important operational instructions." in text
     assert "Unrelated content" not in text
+
+
+def test_extract_html_text_keeps_table_rows_and_counts_them():
+    def table(*rows):
+        return (
+            "<table><tr><th>DATETIME</th><th>ACTION(S)</th>"
+            "<th>COMMENTS</th></tr>" + "".join(rows) + "</table>"
+        )
+
+    first = "<tr><td>2024-04-15</td><td>1</td><td></td></tr>"
+    second = "<tr><td>2025-05-19</td><td>0</td><td>fixed <b>now</b></td></tr>"
+    body = (
+        "<html><head><title>Upsets</title></head><body><article>"
+        "<h1>Upsets</h1><h2>2024</h2>" + table(first)
+        + "<h2>2025<a href='#x'>¶</a></h2>" + table(second, second)
+        + "<table><tr><td>layout</td></tr></table>"
+        "</article></body></html>"
+    ).encode()
+
+    _, text = extract_html_text("https://docs.example.cern.ch/upsets/", body)
+
+    assert text.splitlines() == [
+        "2024: 1 table rows",
+        "2025: 2 table rows",
+        "Upsets",
+        "2024",
+        "DATETIME | ACTION(S) | COMMENTS",
+        "2024-04-15 | 1 |",
+        "2025",
+        "¶",
+        "DATETIME | ACTION(S) | COMMENTS",
+        "2025-05-19 | 0 | fixed now",
+        "2025-05-19 | 0 | fixed now",
+        "layout",
+    ]

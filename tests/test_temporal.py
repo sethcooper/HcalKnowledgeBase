@@ -25,6 +25,11 @@ TODAY = date(2026, 12, 23)
             "Bad fibers between 2024 and 2025",
             True, "2024-01-01", "2025-12-31",
         ),
+        ("Bad fibers in Run 3", True, "2022-01-01", "2026-12-31"),
+        ("Bad fibers in LHC run-2", True, "2015-01-01", "2018-12-31"),
+        # A year is more precise than an LHC run.
+        ("Bad fibers in Run 3 in 2025", True, "2025-01-01", "2025-12-31"),
+        ("Bad fibers in Run 3 since 2025", True, "2025-01-01", None),
         ("Bad fibers this year", True, "2026-01-01", "2026-12-31"),
         ("Bad fibers last year", True, "2025-01-01", "2025-12-31"),
         ("Bad fibers in the last week", True, "2026-12-16", None),

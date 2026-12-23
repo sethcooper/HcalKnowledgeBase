@@ -13,4 +13,5 @@ __pycache__/
 config/private_entities.yaml
 # Evaluation answers and results quote internal documentation
 config/eval_questions.yaml
+config/eval_accepted.yaml
 data/evaluation/*
