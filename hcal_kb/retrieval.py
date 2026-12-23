@@ -18,6 +18,30 @@ _STOP_WORDS = {
 }
 
 
+# Words that ask about an incident rather than describe one. Requiring them
+# would exclude incidents that are simply worded differently.
+_INCIDENT_FILLER_WORDS = {
+    "cms", "hcal", "ever", "ago", "date", "day", "often", "many", "times",
+    "last", "latest", "newest", "most", "recent", "recently", "first",
+    "earliest", "oldest", "any", "again", "since",
+    "error", "errors", "issue", "issues", "problem", "problems", "fault",
+    "faults", "failure", "failures", "incident", "incidents", "event",
+    "events", "occurrence", "instance",
+    "occur", "occurs", "occurred", "occurring", "happen", "happens",
+    "happened", "happening", "see", "seen", "saw", "observe", "observed",
+    "appear", "appeared", "report", "reported", "find", "found", "get",
+    "got", "list", "show", "tell", "me", "us", "give",
+}
+
+
+def _validate_limit(limit, maximum):
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise ValueError("Search limit must be an integer")
+
+    if not 1 <= limit <= maximum:
+        raise ValueError(f"Search limit must be between 1 and {maximum}")
+
+
 def _meaningful_terms(query):
     """Return ordered, unique terms after removing common question words."""
     terms = re.findall(r"[a-zA-Z0-9]+", str(query).casefold())
@@ -125,11 +149,7 @@ def search_chunks(settings, query, limit=5, client=None, database=None):
     if not query:
         raise ValueError("Search query must not be empty")
 
-    if isinstance(limit, bool) or not isinstance(limit, int):
-        raise ValueError("Search limit must be an integer")
-
-    if not 1 <= limit <= 50:
-        raise ValueError("Search limit must be between 1 and 50")
+    _validate_limit(limit, 50)
 
     if client is None:
         client = get_client(settings)
@@ -177,37 +197,87 @@ def search_chunks(settings, query, limit=5, client=None, database=None):
     )
 
 
+def build_incident_queries(query):
+    """Return Lucene queries for an incident, strictest first.
+
+    Results are sorted by date rather than relevance, so every match must
+    really be about the incident: a loose match that is newer would hide
+    the right answer. Each query therefore requires all identifiers (terms
+    with a digit, such as HBP12) together with the descriptive words:
+
+    1. as one phrase, e.g. "bad data rate"
+    2. as any three-word phrase, if there are more than three words
+    3. anywhere in the text
+    """
+    # Keep dots inside a term: HBHE.CR35 is indexed as one token.
+    terms = list(dict.fromkeys(
+        term
+        for term in re.findall(
+            r"[a-z0-9]+(?:\.[a-z0-9]+)*", str(query).casefold()
+        )
+        if term not in _STOP_WORDS and len(term) > 1
+    ))
+    # If a question contains nothing but filler, search for that instead.
+    terms = [
+        term for term in terms if term not in _INCIDENT_FILLER_WORDS
+    ] or terms
+
+    identifiers = [term for term in terms if re.search(r"\d", term)]
+    words = [term for term in terms if term not in identifiers]
+
+    descriptions = []
+    if len(words) > 1:
+        descriptions.append(f'"{" ".join(words)}"')
+    if len(words) > 3:
+        phrases = [
+            f'"{" ".join(words[index:index + 3])}"'
+            for index in range(len(words) - 2)
+        ]
+        descriptions.append(f"({' OR '.join(phrases)})")
+    if words:
+        descriptions.append(" AND ".join(words))
+
+    if not descriptions:
+        return [" AND ".join(identifiers)] if identifiers else []
+
+    return [
+        " AND ".join([description, *identifiers])
+        for description in descriptions
+    ]
+
+
 def search_incidents(
     settings,
     query,
     limit=100,
     start_date=None,
     end_date=None,
+    newest_first=True,
     database=None,
 ):
-    """Search dated incident chunks, newest first."""
+    """Search dated incident chunks, ordered by date.
+
+    Uses the strictest query from build_incident_queries that matches.
+    """
     query = str(query or "").strip()
 
     if not query:
         raise ValueError("Search query must not be empty")
 
-    if isinstance(limit, bool) or not isinstance(limit, int):
-        raise ValueError("Search limit must be an integer")
-
-    if not 1 <= limit <= 500:
-        raise ValueError("Search limit must be between 1 and 500")
+    _validate_limit(limit, 500)
 
     if database is None:
         database = ArcadeDB(settings)
 
-    keyword_query = build_keyword_query(query)
+    for incident_query in build_incident_queries(query):
+        results = database.search_incidents_full_text(
+            incident_query,
+            limit=limit,
+            start_date=start_date,
+            end_date=end_date,
+            newest_first=newest_first,
+        )
+        if results:
+            return results
 
-    if not keyword_query:
-        return []
-
-    return database.search_incidents_full_text(
-        keyword_query,
-        limit=limit,
-        start_date=start_date,
-        end_date=end_date,
-    )
+    return []

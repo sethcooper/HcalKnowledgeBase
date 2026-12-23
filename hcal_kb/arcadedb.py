@@ -101,6 +101,9 @@ class ArcadeDB:
     
             if row.get("keyword_score") is not None:
                 result["keyword_score"] = float(row["keyword_score"])
+
+            if row.get("incident_date") is not None:
+                result["incident_date"] = row["incident_date"]
     
             results.append(result)
     
@@ -236,6 +239,36 @@ class ArcadeDB:
 
         return chunk_rid
 
+    def delete_outdated_chunks(self, url, current_chunk_ids):
+        """Delete a document's chunks that are not in current_chunk_ids.
+
+        Relationships whose evidence is a deleted chunk are removed too.
+        Returns the number of chunks deleted.
+        """
+        current = set(current_chunk_ids)
+        outdated = [
+            row
+            for row in self.query(
+                "SELECT @rid AS chunk_rid, chunk_id FROM Chunk "
+                f"WHERE document_url = {sql_literal(url)}"
+            )
+            if row.get("chunk_id") not in current
+        ]
+
+        for start in range(0, len(outdated), 100):
+            batch = outdated[start:start + 100]
+            rids = ", ".join(sql_literal(row["chunk_rid"]) for row in batch)
+
+            # ArcadeDB can reuse record IDs, so evidence must go first.
+            self.command(
+                f"DELETE FROM RELATED_TO WHERE evidence_chunk IN [{rids}]"
+            )
+            for row in batch:
+                # Deleting a vertex also deletes its edges.
+                self.command(f"DELETE FROM {row['chunk_rid']}")
+
+        return len(outdated)
+
     def upsert_entity(self, name, entity_type, description):
         rows = self.query(
             "SELECT FROM Entity WHERE name = "
@@ -328,7 +361,7 @@ class ArcadeDB:
 
         rows = self.query(
             "SELECT @rid AS chunk_rid, chunk_id, text, "
-            "document_url, distance "
+            "document_url, incident_date, distance "
             "FROM (SELECT expand(vectorNeighbors("
             f"'Chunk[embedding]', {vector_sql}, {limit}))) "
             "ORDER BY distance"
@@ -352,7 +385,7 @@ class ArcadeDB:
 
         rows = self.query(
             "SELECT @rid AS chunk_rid, chunk_id, text, "
-            "document_url, $score AS keyword_score "
+            "document_url, incident_date, $score AS keyword_score "
             "FROM Chunk "
             "WHERE SEARCH_INDEX('Chunk[text]', "
             f"{sql_literal(query)}) = true "
@@ -364,13 +397,14 @@ class ArcadeDB:
 
 
     def search_incidents_full_text(
-    self,
-    query,
-    limit=200,
-    start_date=None,
-    end_date=None,
+        self,
+        query,
+        limit=200,
+        start_date=None,
+        end_date=None,
+        newest_first=True,
     ):
-        """Find matching dated incident chunks, newest first."""
+        """Find matching dated incident chunks, ordered by date."""
         query = str(query or "").strip()
 
         if not query:
@@ -400,21 +434,18 @@ class ArcadeDB:
                 f"incident_date <= {sql_literal(end_date)}"
             )
 
+        direction = "DESC" if newest_first else "ASC"
+
         rows = self.query(
             "SELECT @rid AS chunk_rid, chunk_id, text, "
             "document_url, incident_date, $score AS keyword_score "
             "FROM Chunk WHERE "
             + " AND ".join(conditions)
-            + " ORDER BY incident_date DESC, keyword_score DESC "
+            + f" ORDER BY incident_date {direction}, keyword_score DESC "
             + f"LIMIT {limit}"
         )
 
-        results = self._add_document_titles(rows)
-
-        for result, row in zip(results, rows):
-            result["incident_date"] = row.get("incident_date")
-
-        return results
+        return self._add_document_titles(rows)
 
 
     def inspect(self, record_type, limit):

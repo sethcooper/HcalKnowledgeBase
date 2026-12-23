@@ -1,7 +1,61 @@
 """Grounded question answering for the HCAL knowledge base."""
 
 from hcal_kb.extract import get_client
-from hcal_kb.retrieval import search_chunks
+from hcal_kb.retrieval import search_chunks, search_incidents
+from hcal_kb.temporal import parse_temporal_question
+
+
+# Incidents counted for a temporal question. Only the first few are shown
+# to the LLM, but it is told how many matched.
+MAX_COUNTED_INCIDENTS = 500
+
+
+def _retrieve(settings, question, limit, client, database):
+    """Return (retrieval method, results, note for the LLM)."""
+    temporal = parse_temporal_question(question)
+    incidents = []
+
+    if temporal and temporal.search_text:
+        incidents = search_incidents(
+            settings,
+            temporal.search_text,
+            limit=MAX_COUNTED_INCIDENTS,
+            start_date=temporal.start_date,
+            end_date=temporal.end_date,
+            newest_first=temporal.newest_first,
+            database=database,
+        )
+
+    if incidents and limit > 0:
+        dates = list(dict.fromkeys(
+            item["incident_date"] for item in incidents
+        ))
+        shown = incidents[:limit]
+        order = "newest" if temporal.newest_first else "oldest"
+        note = (
+            f"The passages are dated incidents that match the question's "
+            f"search terms, {order} first. Matches were found on "
+            f"{len(dates)} different dates, from {min(dates)} to "
+            f"{max(dates)}; {len(shown)} of {len(incidents)} matching "
+            f"passages are shown. Check that a passage really describes "
+            f"what was asked before relying on its date."
+        )
+        return "incidents", shown, note
+
+    results = search_chunks(
+        settings,
+        question,
+        limit=limit,
+        client=client,
+        database=database,
+    )
+    note = (
+        "No dated incident matched the question directly. These passages "
+        "come from a general search, are not in date order, and may not "
+        "include the relevant incident."
+        if temporal else ""
+    )
+    return "general", results, note
 
 
 def answer_question(
@@ -13,7 +67,11 @@ def answer_question(
 ):
     """Answer a question using retrieved HCAL documentation.
 
-    Returns a dictionary containing the question, answer, and sources.
+    Questions about when something happened are answered from dated
+    incidents in date order, if any match; others use a general search.
+
+    Returns a dictionary containing the question, answer, retrieval
+    method ("incidents" or "general"), and sources.
     """
     question = str(question or "").strip()
 
@@ -24,17 +82,14 @@ def answer_question(
     if client is None:
         client = get_client(settings)
 
-    results = search_chunks(
-        settings,
-        question,
-        limit=limit,
-        client=client,
-        database=database,
+    retrieval, results, note = _retrieve(
+        settings, question, limit, client, database
     )
 
     if not results:
         return {
             "question": question,
+            "retrieval": retrieval,
             "answer": (
                 "I could not find relevant documentation "
                 "to answer this question."
@@ -50,6 +105,7 @@ def answer_question(
             "chunk_id": result.get("chunk_id"),
             "document_title": result.get("document_title"),
             "document_url": result.get("document_url"),
+            "incident_date": result.get("incident_date"),
             "distance": result.get("distance"),
             "text": result.get("text", ""),
         })
@@ -57,10 +113,15 @@ def answer_question(
     context_parts = []
 
     for source in sources:
+        incident_date = (
+            f"Incident date: {source['incident_date']}\n"
+            if source["incident_date"] else ""
+        )
         context_parts.append(
             f"[{source['source_id']}]\n"
             f"Document: {source['document_title'] or 'Unknown'}\n"
             f"URL: {source['document_url'] or 'Unknown'}\n"
+            f"{incident_date}"
             f"Passage:\n{source['text'][:6000]}"
         )
 
@@ -82,13 +143,16 @@ Important rules:
 - Cite supporting passages using their source identifiers, such as [S1].
 - Only cite source identifiers that were actually supplied.
 - If different sources appear to conflict, explain the conflict.
+- For questions about when something happened, compare the incident dates
+  of the passages that describe it, and state the date in the answer.
 - Do not claim that a procedure is safe or currently valid unless
   the supplied documentation establishes that.
 """
 
     user_prompt = (
         f"Question:\n{question}\n\n"
-        f"Source passages:\n{context}\n\n"
+        + (f"About these passages:\n{note}\n\n" if note else "")
+        + f"Source passages:\n{context}\n\n"
         "Answer the question using the supplied passages."
     )
 
@@ -112,6 +176,7 @@ Important rules:
 
     return {
         "question": question,
+        "retrieval": retrieval,
         "answer": answer,
         "sources": sources,
     }

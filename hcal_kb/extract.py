@@ -84,6 +84,13 @@ def chunk_text(text, size, overlap):
     return chunks
 
 
+# Headings of the year-end totals that follow the last incident on a page.
+_YEAR_TOTALS_RE = re.compile(
+    r"^(?:Other bad data|Total lumi lost)\s*:?$",
+    re.IGNORECASE,
+)
+
+
 def chunk_incident_summary(text, size, overlap):
     """Chunk an incident summary by date, keeping incidents together.
 
@@ -92,7 +99,11 @@ def chunk_incident_summary(text, size, overlap):
         3rd March
 
     The text before the first date heading (normally the document title)
-    is repeated in each incident chunk to preserve context.
+    is repeated in each incident chunk to preserve context. If an incident
+    is too long for one chunk, its date heading is repeated as well.
+
+    Year-end totals after the last incident cover the whole year, so they
+    become separate chunks without a date.
     """
     if size <= overlap:
         raise ValueError("Chunk size must exceed overlap")
@@ -121,13 +132,22 @@ def chunk_incident_summary(text, size, overlap):
     # title, such as "Summary of 2026 issues".
     context = "\n".join(lines[:date_indices[0]]).strip()
 
+    totals_start = next(
+        (
+            index
+            for index in range(date_indices[-1] + 1, len(lines))
+            if _YEAR_TOTALS_RE.fullmatch(lines[index].strip())
+        ),
+        len(lines),
+    )
+
     chunks = []
 
     for position, start in enumerate(date_indices):
         end = (
             date_indices[position + 1]
             if position + 1 < len(date_indices)
-            else len(lines)
+            else totals_start
         )
 
         incident = "\n".join(lines[start:end]).strip()
@@ -135,14 +155,31 @@ def chunk_incident_summary(text, size, overlap):
             continue
 
         # Repeat the document title/year in every incident chunk.
-        if context:
-            incident = f"{context}\n\n{incident}"
+        prefix = f"{context}\n\n" if context else ""
 
-        if len(incident) <= size:
-            chunks.append(incident)
-        else:
-            # Only split when an individual incident exceeds the limit.
-            chunks.extend(chunk_text(incident, size, overlap))
+        if len(prefix) + len(incident) <= size:
+            chunks.append(prefix + incident)
+            continue
+
+        # Only split when an individual incident exceeds the limit, and
+        # repeat its date so that no part of it becomes undated.
+        prefix += f"{lines[start].strip()}\n"
+        body = "\n".join(lines[start + 1:end]).strip()
+        body_size = max(size - len(prefix), overlap + 1)
+
+        chunks.extend(
+            prefix + piece
+            for piece in chunk_text(body, body_size, overlap)
+        )
+
+    totals = "\n".join(lines[totals_start:]).strip()
+    if totals:
+        prefix = f"{context}\n\n" if context else ""
+        totals_size = max(size - len(prefix), overlap + 1)
+        chunks.extend(
+            prefix + piece
+            for piece in chunk_text(totals, totals_size, overlap)
+        )
 
     return chunks
 

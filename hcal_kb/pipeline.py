@@ -262,6 +262,15 @@ def process_documents(settings, use_llm=True):
                 incident_date,
             )
 
+        # The current chunks are all stored, so chunks left over from
+        # earlier versions of this page can now be removed.
+        removed = database.delete_outdated_chunks(
+            url,
+            [record["chunk_id"] for record in chunk_records],
+        )
+        if removed:
+            LOGGER.info("Removed %d outdated chunks for %s", removed, url)
+
         if use_llm:
             pending_records = [
                 record

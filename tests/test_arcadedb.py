@@ -212,3 +212,151 @@ def test_search_chunks_full_text_uses_index_and_returns_metadata():
     assert results[0]["keyword_score"] == 2.5
     assert "SEARCH_INDEX('Chunk[text]'" in calls[0]
     assert "LIMIT 10" in calls[0]
+
+
+def test_init_schema_creates_incident_date_property():
+    database = ArcadeDB.__new__(ArcadeDB)
+    commands = []
+    database.command = commands.append
+
+    database.init_schema(1024)
+
+    assert (
+        "CREATE PROPERTY Chunk.incident_date IF NOT EXISTS STRING"
+        in commands
+    )
+
+
+@pytest.mark.parametrize(
+    "incident_date, literal",
+    [("2026-02-12", "'2026-02-12'"), (None, "NULL")],
+)
+def test_set_chunk_incident_date(incident_date, literal):
+    database = ArcadeDB.__new__(ArcadeDB)
+    commands = []
+    database.command = commands.append
+
+    database.set_chunk_incident_date("#12:1", incident_date)
+
+    assert commands == [
+        f"UPDATE #12:1 SET incident_date = {literal}"
+    ]
+
+
+def _incident_database(rows=()):
+    """Return a database whose incident search yields rows, and its SQL."""
+    database = ArcadeDB.__new__(ArcadeDB)
+    calls = []
+
+    def fake_query(sql):
+        if "FROM Document" in sql:
+            return [{"title": "Summary of 2026 issues"}]
+        calls.append(sql)
+        return list(rows)
+
+    database.query = fake_query
+    return database, calls
+
+
+def test_search_incidents_full_text_returns_dates_and_metadata():
+    database, calls = _incident_database([
+        {
+            "chunk_rid": f"#2:{index}",
+            "chunk_id": f"chunk-{index}",
+            "text": "Bad Data Rates",
+            "document_url": "https://example.org/summary2026",
+            "incident_date": date,
+            "keyword_score": 2.5,
+        }
+        for index, date in enumerate(["2026-03-18", "2026-02-12"])
+    ])
+
+    results = database.search_incidents_full_text("bad AND data", limit=10)
+
+    assert [
+        (item["chunk_id"], item["incident_date"]) for item in results
+    ] == [("chunk-0", "2026-03-18"), ("chunk-1", "2026-02-12")]
+    assert results[0]["document_title"] == "Summary of 2026 issues"
+    assert results[0]["keyword_score"] == 2.5
+
+    assert len(calls) == 1
+    assert "incident_date IS NOT NULL" in calls[0]
+    assert "SEARCH_INDEX('Chunk[text]', 'bad AND data')" in calls[0]
+    assert "ORDER BY incident_date DESC" in calls[0]
+    assert "LIMIT 10" in calls[0]
+
+
+@pytest.mark.parametrize(
+    "start, end, present, absent",
+    [
+        (None, None, [], [">=", "<="]),
+        ("2026-01-01", None, [">= '2026-01-01'"], ["<="]),
+        (None, "2026-12-31", ["<= '2026-12-31'"], [">="]),
+        (
+            "2026-01-01",
+            "2026-12-31",
+            [">= '2026-01-01'", "<= '2026-12-31'"],
+            [],
+        ),
+    ],
+)
+def test_search_incidents_full_text_date_filters(
+    start, end, present, absent
+):
+    database, calls = _incident_database()
+
+    database.search_incidents_full_text(
+        "bad", start_date=start, end_date=end
+    )
+
+    assert all(f"incident_date {item}" in calls[0] for item in present)
+    assert all(item not in calls[0] for item in absent)
+
+
+def test_search_incidents_full_text_escapes_dates():
+    database, calls = _incident_database()
+
+    database.search_incidents_full_text(
+        "bad", start_date="2026-01-01' OR '1'='1"
+    )
+
+    assert "incident_date >= '2026-01-01\\' OR \\'1\\'=\\'1'" in calls[0]
+
+
+def test_search_incidents_full_text_skips_empty_query():
+    database, calls = _incident_database()
+
+    assert database.search_incidents_full_text("  ") == []
+    assert calls == []
+
+
+@pytest.mark.parametrize("limit", [0, 501, True, "10"])
+def test_search_incidents_full_text_rejects_invalid_limit(limit):
+    database, _ = _incident_database()
+
+    with pytest.raises(ValueError, match="Search limit"):
+        database.search_incidents_full_text("bad", limit=limit)
+
+
+def test_search_incidents_full_text_can_sort_oldest_first():
+    database, calls = _incident_database()
+
+    database.search_incidents_full_text("bad", newest_first=False)
+
+    assert "ORDER BY incident_date ASC" in calls[0]
+
+
+def test_delete_outdated_chunks_keeps_current_chunks():
+    database = ArcadeDB.__new__(ArcadeDB)
+    commands = []
+    database.command = commands.append
+    database.query = lambda sql: [
+        {"chunk_rid": "#2:1", "chunk_id": "old"},
+        {"chunk_rid": "#2:2", "chunk_id": "current"},
+    ]
+
+    assert database.delete_outdated_chunks("url", ["current"]) == 1
+    assert commands == [
+        "DELETE FROM RELATED_TO WHERE evidence_chunk IN ['#2:1']",
+        "DELETE FROM #2:1",
+    ]

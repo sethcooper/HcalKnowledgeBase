@@ -6,10 +6,12 @@ from hcal_kb.arcadedb import ArcadeDB
 from hcal_kb.extract import embed_query
 from hcal_kb.retrieval import (
     build_conjunctive_query,
+    build_incident_queries,
     build_keyword_query,
     build_phrase_query,
     reciprocal_rank_fusion,
     search_chunks,
+    search_incidents,
 )
 
 
@@ -298,3 +300,116 @@ def test_reciprocal_rank_fusion_rewards_multiple_retrieval_methods():
     assert results[0]["vector_rank"] == 2
     assert results[0]["conjunctive_rank"] == 1
     assert results[0]["phrase_rank"] == 1
+
+
+class FakeIncidentDatabase:
+    def __init__(self, results=()):
+        self.results = list(results)
+        self.calls = []
+
+    def search_incidents_full_text(self, query, **kwargs):
+        self.calls.append((query, kwargs))
+        return self.results
+
+
+def test_search_incidents_passes_filters_and_preserves_order():
+    rows = [
+        {"chunk_id": "new", "incident_date": "2026-03-18"},
+        {"chunk_id": "old", "incident_date": "2025-02-12"},
+    ]
+    database = FakeIncidentDatabase(rows)
+
+    results = search_incidents(
+        SimpleNamespace(),
+        "bad data rate",
+        limit=7,
+        start_date="2025-01-01",
+        end_date="2026-12-31",
+        database=database,
+    )
+
+    assert results == rows
+    assert len(database.calls) == 1
+    assert database.calls[0][1] == {
+        "limit": 7,
+        "start_date": "2025-01-01",
+        "end_date": "2026-12-31",
+        "newest_first": True,
+    }
+
+
+def test_search_incidents_skips_database_without_meaningful_terms():
+    database = FakeIncidentDatabase()
+
+    assert search_incidents(
+        SimpleNamespace(), "when was the last time?", database=database
+    ) == []
+    assert database.calls == []
+
+
+@pytest.mark.parametrize("query", ["", "  ", None])
+def test_search_incidents_rejects_empty_query(query):
+    with pytest.raises(ValueError, match="must not be empty"):
+        search_incidents(SimpleNamespace(), query, database=object())
+
+
+@pytest.mark.parametrize("limit", [0, 501, True, "10"])
+def test_search_incidents_rejects_invalid_limit(limit):
+    with pytest.raises(ValueError, match="Search limit"):
+        search_incidents(
+            SimpleNamespace(), "bad data", limit=limit, database=object()
+        )
+
+
+@pytest.mark.parametrize(
+    "question, expected",
+    [
+        (
+            "When was the last time a bad data rate error occurred "
+            "in CMS HCAL?",
+            ['"bad data rate"', "bad AND data AND rate"],
+        ),
+        (
+            "What is the most recent bad data rate issue?",
+            ['"bad data rate"', "bad AND data AND rate"],
+        ),
+        # Identifiers are required alongside the description.
+        (
+            "last bad data rate on HBP12",
+            ['"bad data rate" AND hbp12', "bad AND data AND rate AND hbp12"],
+        ),
+        ("latest problem with HBP12", ["hbp12"]),
+        ("last issue on HBHE.CR35", ["hbhe.cr35"]),
+        # Long descriptions also match on any three-word phrase.
+        (
+            "last HF server communication loss",
+            [
+                '"hf server communication loss"',
+                '("hf server communication" OR "server communication loss")',
+                "hf AND server AND communication AND loss",
+            ],
+        ),
+        ("last deadtime", ["deadtime"]),
+        ("the last error", ["error"]),
+        ("when was it", []),
+    ],
+)
+def test_build_incident_queries(question, expected):
+    assert build_incident_queries(question) == expected
+
+
+def test_search_incidents_stops_at_first_query_with_results():
+    class Database(FakeIncidentDatabase):
+        def search_incidents_full_text(self, query, **kwargs):
+            super().search_incidents_full_text(query, **kwargs)
+            return [] if query.startswith('"') else self.results
+
+    row = {"chunk_id": "chunk-1", "incident_date": "2026-02-12"}
+    database = Database([row])
+
+    assert search_incidents(
+        SimpleNamespace(), "last bad data rate", database=database
+    ) == [row]
+    assert [query for query, _ in database.calls] == [
+        '"bad data rate"', "bad AND data AND rate",
+    ]

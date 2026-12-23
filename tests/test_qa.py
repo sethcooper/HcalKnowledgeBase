@@ -183,3 +183,82 @@ def test_answer_question_rejects_empty_llm_response():
             client=client,
             database=database,
         )
+
+
+class FakeTemporalDatabase(FakeDatabase):
+    def __init__(self, incidents, results=()):
+        super().__init__(list(results))
+        self.incidents = incidents
+
+    def search_incidents_full_text(self, query, **kwargs):
+        self.calls.append(("incidents", query, kwargs))
+        return self.incidents
+
+
+def _chunk(index, incident_date=None):
+    return {
+        "chunk_id": f"chunk-{index}",
+        "text": f"Passage {index}",
+        "document_title": "Summary of 2026 issues",
+        "document_url": "https://example.org/summary2026",
+        "incident_date": incident_date,
+    }
+
+
+TEMPORAL_SETTINGS = SimpleNamespace(
+    embedding_model="test-model",
+    embedding_dimensions=3,
+    chat_model="test-chat-model",
+)
+
+
+def test_answer_question_uses_dated_incidents_for_temporal_question():
+    client = FakeClient("On 2026-02-12 [S1]")
+    database = FakeTemporalDatabase([
+        _chunk(1, "2026-02-12"),
+        _chunk(2, "2025-10-14"),
+        _chunk(3, "2025-05-03"),
+    ])
+
+    result = answer_question(
+        TEMPORAL_SETTINGS,
+        "When was the last bad data rate since 2025?",
+        limit=2,
+        client=client,
+        database=database,
+    )
+
+    assert result["retrieval"] == "incidents"
+    assert [item["incident_date"] for item in result["sources"]] == [
+        "2026-02-12", "2025-10-14",
+    ]
+
+    # The general search is not used at all.
+    assert len(database.calls) == 1
+    method, query, options = database.calls[0]
+    assert (method, query) == ("incidents", '"bad data rate"')
+    assert options["start_date"] == "2025-01-01"
+    assert options["newest_first"] is True
+
+    prompt = client.chat.completions.calls[0]["messages"][1]["content"]
+    assert "Incident date: 2026-02-12" in prompt
+    assert "newest first" in prompt
+    assert "3 different dates, from 2025-05-03 to 2026-02-12" in prompt
+    assert "2 of 3 matching passages" in prompt
+
+
+def test_answer_question_falls_back_when_no_incident_matches():
+    client = FakeClient("The sources do not say.")
+    database = FakeTemporalDatabase([], results=[_chunk(1)])
+
+    result = answer_question(
+        TEMPORAL_SETTINGS,
+        "When was the last bad data rate?",
+        client=client,
+        database=database,
+    )
+
+    assert result["retrieval"] == "general"
+    assert result["sources"][0]["chunk_id"] == "chunk-1"
+    prompt = client.chat.completions.calls[0]["messages"][1]["content"]
+    assert "No dated incident matched" in prompt
