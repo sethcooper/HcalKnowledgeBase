@@ -186,9 +186,14 @@ def test_answer_question_rejects_empty_llm_response():
 
 
 class FakeTemporalDatabase(FakeDatabase):
-    def __init__(self, incidents, results=()):
+    def __init__(self, incidents, results=(), undated=()):
         super().__init__(list(results))
         self.incidents = incidents
+        self.undated = list(undated)
+
+    def search_undated_incident_text(self, query):
+        self.calls.append(("undated", query))
+        return self.undated
 
     def search_incidents_full_text(self, query, **kwargs):
         self.calls.append(("incidents", query, kwargs))
@@ -234,7 +239,7 @@ def test_answer_question_uses_dated_incidents_for_temporal_question():
     ]
 
     # The general search is not used at all.
-    assert len(database.calls) == 1
+    assert [call[0] for call in database.calls] == ["incidents", "undated"]
     method, query, options = database.calls[0]
     assert (method, query) == ("incidents", '"bad data rate"')
     assert options["start_date"] == "2025-01-01"
@@ -245,6 +250,7 @@ def test_answer_question_uses_dated_incidents_for_temporal_question():
     assert "newest first" in prompt
     assert "3 different dates, from 2025-05-03 to 2026-02-12" in prompt
     assert "2 of 3 matching passages" in prompt
+    assert "ndated" not in prompt
 
 
 def test_answer_question_falls_back_when_no_incident_matches():
@@ -260,5 +266,47 @@ def test_answer_question_falls_back_when_no_incident_matches():
 
     assert result["retrieval"] == "general"
     assert result["sources"][0]["chunk_id"] == "chunk-1"
+    prompt = client.chat.completions.calls[0]["messages"][1]["content"]
+    assert "No dated incident matched" in prompt
+
+
+def test_answer_question_adds_undated_lists_after_dated_incidents():
+    client = FakeClient("On 2026-02-12 [S1]. Also run 403775 [S2].")
+    database = FakeTemporalDatabase(
+        [_chunk(1, "2026-02-12"), _chunk(2, "2025-10-14")],
+        undated=[_chunk(3)],
+    )
+
+    result = answer_question(
+        TEMPORAL_SETTINGS,
+        "When was the last bad data rate?",
+        limit=1,
+        client=client,
+        database=database,
+    )
+
+    assert [
+        (item["chunk_id"], item["incident_date"], item["undated_year"])
+        for item in result["sources"]
+    ] == [("chunk-1", "2026-02-12", None), ("chunk-3", None, 2026)]
+
+    prompt = client.chat.completions.calls[0]["messages"][1]["content"]
+    assert "Undated: list covering all of 2026" in prompt
+    assert "Never give these runs a date" in prompt
+
+
+def test_answer_question_uses_undated_lists_alone():
+    client = FakeClient("Listed without a date [S1].")
+    database = FakeTemporalDatabase([], undated=[_chunk(1)])
+
+    result = answer_question(
+        TEMPORAL_SETTINGS,
+        "When was the last bad CapID?",
+        client=client,
+        database=database,
+    )
+
+    assert result["retrieval"] == "incidents"
+    assert result["sources"][0]["undated_year"] == 2026
     prompt = client.chat.completions.calls[0]["messages"][1]["content"]
     assert "No dated incident matched" in prompt

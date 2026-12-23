@@ -36,6 +36,21 @@ _PROCEDURE_RE = re.compile(
 _PERIOD_DAYS = {"day": 1, "week": 7, "month": 31, "year": 366}
 
 
+_SUMMARY_YEAR_RE = re.compile(
+    r"\bSummary of (\d{4}) issues\b",
+    re.IGNORECASE,
+)
+
+
+def incident_summary_year(title, text=""):
+    """Return the year covered by an incident summary, or None."""
+    match = (
+        _SUMMARY_YEAR_RE.search(str(title or ""))
+        or _SUMMARY_YEAR_RE.search(str(text or ""))
+    )
+    return int(match.group(1)) if match else None
+
+
 @dataclass(frozen=True)
 class TemporalQuestion:
     """How to order and filter incidents, and what to search for."""

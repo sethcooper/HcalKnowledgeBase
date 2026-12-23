@@ -15,6 +15,7 @@ from hcal_kb.extract import (
 )
 from hcal_kb.prepare import successful_crawl_records
 from hcal_kb.entity_types import normalize_entity_type
+from hcal_kb.temporal import incident_summary_year
 from hcal_kb.entity_config import (
     canonicalize_entity,
     load_known_entities,
@@ -22,11 +23,6 @@ from hcal_kb.entity_config import (
 
 LOGGER = logging.getLogger(__name__)
 
-
-_INCIDENT_YEAR_RE = re.compile(
-    r"\bSummary of (\d{4}) issues\b",
-    re.IGNORECASE,
-)
 
 _INCIDENT_DATE_RE = re.compile(
     r"^(\d{1,2})(?:st|nd|rd|th)\s+"
@@ -38,17 +34,11 @@ _INCIDENT_DATE_RE = re.compile(
 
 def extract_incident_date(document, chunk):
     """Return an incident date as YYYY-MM-DD, or None."""
-    title = str(document.get("title", ""))
     text = str(chunk)
+    year = incident_summary_year(document.get("title"), text)
 
-    year_match = _INCIDENT_YEAR_RE.search(title)
-    if not year_match:
-        year_match = _INCIDENT_YEAR_RE.search(text)
-
-    if not year_match:
+    if year is None:
         return None
-
-    year = int(year_match.group(1))
 
     for line in text.splitlines():
         match = _INCIDENT_DATE_RE.fullmatch(line.strip())

@@ -12,6 +12,7 @@ from hcal_kb.retrieval import (
     reciprocal_rank_fusion,
     search_chunks,
     search_incidents,
+    search_undated_incidents,
 )
 
 
@@ -413,3 +414,39 @@ def test_search_incidents_stops_at_first_query_with_results():
     assert [query for query, _ in database.calls] == [
         '"bad data rate"', "bad AND data AND rate",
     ]
+
+
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        ({}, [2026, 2025, 2024]),
+        ({"newest_first": False}, [2024, 2025, 2026]),
+        ({"start_date": "2025-01-01"}, [2026, 2025]),
+        ({"end_date": "2025-06-30"}, [2025, 2024]),
+    ],
+)
+def test_search_undated_incidents_filters_and_sorts_by_year(
+    options, expected
+):
+    class Database:
+        queries = []
+
+        def search_undated_incident_text(self, query):
+            self.queries.append(query)
+            return [
+                {"document_title": title}
+                for title in (
+                    "Summary of 2025 issues",
+                    "Summary of 2026 issues",
+                    "HCAL operations",
+                    "Summary of 2024 issues",
+                )
+            ]
+
+    database = Database()
+    results = search_undated_incidents(
+        SimpleNamespace(), "last bad data rate", database=database, **options
+    )
+
+    assert [item["undated_year"] for item in results] == expected
+    assert set(database.queries) == {'"bad data rate"'}

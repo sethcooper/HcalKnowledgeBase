@@ -1,7 +1,11 @@
 """Grounded question answering for the HCAL knowledge base."""
 
 from hcal_kb.extract import get_client
-from hcal_kb.retrieval import search_chunks, search_incidents
+from hcal_kb.retrieval import (
+    search_chunks,
+    search_incidents,
+    search_undated_incidents,
+)
 from hcal_kb.temporal import parse_temporal_question
 
 
@@ -9,38 +13,71 @@ from hcal_kb.temporal import parse_temporal_question
 # to the LLM, but it is told how many matched.
 MAX_COUNTED_INCIDENTS = 500
 
+# Undated year-long lists shown in addition to the dated incidents.
+MAX_UNDATED_SOURCES = 2
+
+
+def _dated_note(incidents, shown, newest_first):
+    """Describe the dated incidents to the LLM."""
+    if not incidents:
+        return "No dated incident matched the question's search terms."
+
+    dates = {item["incident_date"] for item in incidents}
+    order = "newest" if newest_first else "oldest"
+    return (
+        f"The passages with an incident date match the question's search "
+        f"terms, {order} first. Matches were found on {len(dates)} "
+        f"different dates, from {min(dates)} to {max(dates)}; {len(shown)} "
+        f"of {len(incidents)} matching passages are shown. Check that a "
+        f"passage really describes what was asked before relying on its date."
+    )
+
+
+def _undated_note(incidents, shown):
+    """Describe the undated year-long lists to the LLM."""
+    return (
+        f"The passages marked as undated are lists of minor issues covering "
+        f"a whole year; {len(shown)} of {len(incidents)} matching passages "
+        f"are shown. If one lists what was asked, first answer from the "
+        f"dated incidents, then add a separate sentence saying that it was "
+        f"also listed without a date, with the year and the relevant run "
+        f"numbers. Read the run numbers only from the entry that was asked "
+        f"about, not from neighbouring entries. Run numbers increase with "
+        f"time, so the highest is the most recent. Never give these runs a "
+        f"date."
+    )
+
 
 def _retrieve(settings, question, limit, client, database):
     """Return (retrieval method, results, note for the LLM)."""
     temporal = parse_temporal_question(question)
-    incidents = []
 
-    if temporal and temporal.search_text:
-        incidents = search_incidents(
+    if temporal and temporal.search_text and limit > 0:
+        filters = {
+            "start_date": temporal.start_date,
+            "end_date": temporal.end_date,
+            "newest_first": temporal.newest_first,
+            "database": database,
+        }
+        dated = search_incidents(
             settings,
             temporal.search_text,
             limit=MAX_COUNTED_INCIDENTS,
-            start_date=temporal.start_date,
-            end_date=temporal.end_date,
-            newest_first=temporal.newest_first,
-            database=database,
+            **filters,
+        )
+        undated = search_undated_incidents(
+            settings, temporal.search_text, **filters
         )
 
-    if incidents and limit > 0:
-        dates = list(dict.fromkeys(
-            item["incident_date"] for item in incidents
-        ))
-        shown = incidents[:limit]
-        order = "newest" if temporal.newest_first else "oldest"
-        note = (
-            f"The passages are dated incidents that match the question's "
-            f"search terms, {order} first. Matches were found on "
-            f"{len(dates)} different dates, from {min(dates)} to "
-            f"{max(dates)}; {len(shown)} of {len(incidents)} matching "
-            f"passages are shown. Check that a passage really describes "
-            f"what was asked before relying on its date."
-        )
-        return "incidents", shown, note
+        if dated or undated:
+            shown = dated[:limit]
+            shown_undated = undated[:MAX_UNDATED_SOURCES]
+            notes = [_dated_note(dated, shown, temporal.newest_first)]
+            if undated:
+                notes.append(_undated_note(undated, shown_undated))
+            return (
+                "incidents", shown + shown_undated, "\n\n".join(notes)
+            )
 
     results = search_chunks(
         settings,
@@ -69,6 +106,8 @@ def answer_question(
 
     Questions about when something happened are answered from dated
     incidents in date order, if any match; others use a general search.
+    Matching undated year-long lists are added after the dated incidents,
+    on top of limit, and have an undated_year instead of an incident_date.
 
     Returns a dictionary containing the question, answer, retrieval
     method ("incidents" or "general"), and sources.
@@ -106,6 +145,7 @@ def answer_question(
             "document_title": result.get("document_title"),
             "document_url": result.get("document_url"),
             "incident_date": result.get("incident_date"),
+            "undated_year": result.get("undated_year"),
             "distance": result.get("distance"),
             "text": result.get("text", ""),
         })
@@ -113,10 +153,13 @@ def answer_question(
     context_parts = []
 
     for source in sources:
-        incident_date = (
-            f"Incident date: {source['incident_date']}\n"
-            if source["incident_date"] else ""
-        )
+        incident_date = ""
+        if source["incident_date"]:
+            incident_date = f"Incident date: {source['incident_date']}\n"
+        elif source["undated_year"]:
+            incident_date = (
+                f"Undated: list covering all of {source['undated_year']}\n"
+            )
         context_parts.append(
             f"[{source['source_id']}]\n"
             f"Document: {source['document_title'] or 'Unknown'}\n"

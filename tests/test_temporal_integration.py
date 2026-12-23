@@ -21,7 +21,7 @@ import pytest
 from hcal_kb import pipeline
 from hcal_kb.arcadedb import ArcadeDB
 from hcal_kb.config import load_settings
-from hcal_kb.retrieval import search_incidents
+from hcal_kb.retrieval import search_incidents, search_undated_incidents
 
 
 INCIDENTS_2025 = """Summary of 2025 issues
@@ -233,3 +233,26 @@ def test_removing_outdated_chunks_removes_their_graph_data(incidents):
     # Two 2025 chunks are untouched; one of four 2026 chunks is gone.
     assert count("Chunk") == count("HAS_CHUNK") == 5
     assert count("MENTIONS") == count("RELATED_TO") == 1
+
+
+def test_undated_lists_are_found_separately(incidents):
+    # An undated page without incidents must not be mistaken for a list.
+    _process(incidents, [{
+        "url": "https://example.org/operations",
+        "title": "HCAL operations",
+        "content_hash": "hash",
+        "text": "What to do about a bad data rate",
+    }])
+
+    results = search_undated_incidents(
+        incidents, "When was the last bad data rate error?"
+    )
+
+    assert len(results) == 1
+    assert results[0]["undated_year"] == 2026
+    assert "Run 123456" in results[0]["text"]
+    assert "20th August" not in results[0]["text"]
+
+    assert search_undated_incidents(
+        incidents, "last bad data rate", end_date="2025-12-31"
+    ) == []

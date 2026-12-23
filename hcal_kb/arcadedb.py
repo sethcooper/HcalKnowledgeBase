@@ -448,6 +448,40 @@ class ArcadeDB:
         return self._add_document_titles(rows)
 
 
+    def search_undated_incident_text(self, query, limit=100):
+        """Find matching undated chunks on pages that have dated incidents.
+
+        These are lists covering a whole year, such as "Other bad data".
+        """
+        query = str(query or "").strip()
+
+        if not query:
+            return []
+
+        pages = self.query(
+            "SELECT DISTINCT document_url FROM Chunk "
+            "WHERE incident_date IS NOT NULL"
+        )
+        urls = ", ".join(
+            sql_literal(page["document_url"])
+            for page in pages if page.get("document_url")
+        )
+
+        if not urls:
+            return []
+
+        rows = self.query(
+            "SELECT @rid AS chunk_rid, chunk_id, text, "
+            "document_url, $score AS keyword_score "
+            "FROM Chunk WHERE incident_date IS NULL "
+            f"AND document_url IN [{urls}] "
+            f"AND SEARCH_INDEX('Chunk[text]', {sql_literal(query)}) = true "
+            f"ORDER BY keyword_score DESC LIMIT {int(limit)}"
+        )
+
+        return self._add_document_titles(rows)
+
+
     def inspect(self, record_type, limit):
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", record_type):
             raise ValueError("Invalid record type")

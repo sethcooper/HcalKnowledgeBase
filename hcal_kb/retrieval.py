@@ -4,6 +4,7 @@ import re
 
 from hcal_kb.arcadedb import ArcadeDB
 from hcal_kb.extract import embed_query, get_client
+from hcal_kb.temporal import incident_summary_year
 
 
 _STOP_WORDS = {
@@ -281,3 +282,48 @@ def search_incidents(
             return results
 
     return []
+
+
+def search_undated_incidents(
+    settings,
+    query,
+    start_date=None,
+    end_date=None,
+    newest_first=True,
+    database=None,
+):
+    """Search year-long incident lists, which give no dates.
+
+    Results carry an undated_year and are ordered by it. Only the strictest
+    query is used: these lists cover so many topics that words scattered
+    across one would match almost anything.
+    """
+    queries = build_incident_queries(query)
+
+    if not queries:
+        return []
+
+    if database is None:
+        database = ArcadeDB(settings)
+
+    first_year = int(start_date[:4]) if start_date else None
+    last_year = int(end_date[:4]) if end_date else None
+    results = []
+
+    for item in database.search_undated_incident_text(queries[0]):
+        year = incident_summary_year(
+            item.get("document_title"), item.get("text")
+        )
+        if (
+            year is None
+            or (first_year is not None and year < first_year)
+            or (last_year is not None and year > last_year)
+        ):
+            continue
+        results.append({**item, "undated_year": year})
+
+    return sorted(
+        results,
+        key=lambda item: item["undated_year"],
+        reverse=newest_first,
+    )
