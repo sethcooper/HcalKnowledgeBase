@@ -2,6 +2,7 @@ import argparse
 import json
 import logging
 import sys
+import re
 from pathlib import Path
 
 import yaml
@@ -69,6 +70,38 @@ def print_answer(result):
 
         if document["url"]:
             print(f"  {document['url']}")
+
+
+
+def enrich_relationships(database, relationships):
+    """Add readable source and target entity details to relationships."""
+    for relationship in relationships:
+        for direction, rid_field in (
+            ("source", "@out"),
+            ("target", "@in"),
+        ):
+            rid = relationship.get(rid_field)
+
+            # Only accept valid ArcadeDB record IDs.
+            if not isinstance(rid, str) or not re.fullmatch(
+                r"#\d+:\d+", rid
+            ):
+                continue
+
+            entities = database.query(
+                f"SELECT name, entity_type FROM {rid}"
+            )
+
+            if not entities:
+                continue
+
+            entity = entities[0]
+            relationship[f"{direction}_name"] = entity.get("name")
+            relationship[f"{direction}_type"] = entity.get(
+                "entity_type"
+            )
+
+    return relationships
 
 
 def main():
@@ -187,7 +220,10 @@ def main():
         count = process_documents(settings, not args.no_llm)
         print(f"Documents processed: {count}")
     elif args.command == "inspect":
-        rows = ArcadeDB(settings).inspect(args.type, args.limit)
+        database = ArcadeDB(settings)
+        rows = database.inspect(args.type, args.limit)
+        if args.type.upper() == "RELATED_TO":
+            rows = enrich_relationships(database, rows)
         print(json.dumps(rows, indent=2, ensure_ascii=False, default=str))
     elif args.command == "search":
         results = search_chunks(
