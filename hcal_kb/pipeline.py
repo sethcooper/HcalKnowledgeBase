@@ -1,6 +1,9 @@
 import hashlib
 import logging
 
+from datetime import datetime
+import re
+
 from hcal_kb.arcadedb import ArcadeDB
 from hcal_kb.extract import (
     chunk_text,
@@ -18,6 +21,50 @@ from hcal_kb.entity_config import (
 )
 
 LOGGER = logging.getLogger(__name__)
+
+
+_INCIDENT_YEAR_RE = re.compile(
+    r"\bSummary of (\d{4}) issues\b",
+    re.IGNORECASE,
+)
+
+_INCIDENT_DATE_RE = re.compile(
+    r"^(\d{1,2})(?:st|nd|rd|th)\s+"
+    r"(January|February|March|April|May|June|July|August|"
+    r"September|October|November|December)$",
+    re.IGNORECASE,
+)
+
+
+def extract_incident_date(document, chunk):
+    """Return an incident date as YYYY-MM-DD, or None."""
+    title = str(document.get("title", ""))
+    text = str(chunk)
+
+    year_match = _INCIDENT_YEAR_RE.search(title)
+    if not year_match:
+        year_match = _INCIDENT_YEAR_RE.search(text)
+
+    if not year_match:
+        return None
+
+    year = int(year_match.group(1))
+
+    for line in text.splitlines():
+        match = _INCIDENT_DATE_RE.fullmatch(line.strip())
+        if match:
+            day = int(match.group(1))
+            month = match.group(2).capitalize()
+
+            try:
+                return datetime.strptime(
+                    f"{day} {month} {year}",
+                    "%d %B %Y",
+                    ).date().isoformat()
+            except ValueError:
+                return None
+
+    return None
 
 
 def _make_chunk_id(url, content_hash, index, chunk):
@@ -204,6 +251,16 @@ def process_documents(settings, use_llm=True):
                     [],
                     url,
                 )
+            incident_date = (
+                extract_incident_date(document, record["text"])
+                if is_incident_summary(document)
+                else None
+            )
+            
+            database.set_chunk_incident_date(
+                record["rid"],
+                incident_date,
+            )
 
         if use_llm:
             pending_records = [

@@ -133,6 +133,7 @@ class ArcadeDB:
             ),
             "CREATE PROPERTY Chunk.chunk_id IF NOT EXISTS STRING",
             "CREATE PROPERTY Chunk.document_url IF NOT EXISTS STRING",
+            "CREATE PROPERTY Chunk.incident_date IF NOT EXISTS STRING",
             "CREATE PROPERTY Chunk.llm_status IF NOT EXISTS STRING",
             "CREATE PROPERTY Document.url IF NOT EXISTS STRING",
             "CREATE PROPERTY Document.title IF NOT EXISTS STRING",
@@ -362,7 +363,69 @@ class ArcadeDB:
         return self._add_document_titles(rows)
 
 
+    def search_incidents_full_text(
+    self,
+    query,
+    limit=200,
+    start_date=None,
+    end_date=None,
+    ):
+        """Find matching dated incident chunks, newest first."""
+        query = str(query or "").strip()
+
+        if not query:
+            return []
+
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("Search limit must be an integer")
+
+        if not 1 <= limit <= 500:
+            raise ValueError("Search limit must be between 1 and 500")
+
+        conditions = [
+            "incident_date IS NOT NULL",
+            (
+                "SEARCH_INDEX('Chunk[text]', "
+                f"{sql_literal(query)}) = true"
+            ),
+        ]
+
+        if start_date:
+            conditions.append(
+                f"incident_date >= {sql_literal(start_date)}"
+            )
+
+        if end_date:
+            conditions.append(
+                f"incident_date <= {sql_literal(end_date)}"
+            )
+
+        rows = self.query(
+            "SELECT @rid AS chunk_rid, chunk_id, text, "
+            "document_url, incident_date, $score AS keyword_score "
+            "FROM Chunk WHERE "
+            + " AND ".join(conditions)
+            + " ORDER BY incident_date DESC, keyword_score DESC "
+            + f"LIMIT {limit}"
+        )
+
+        results = self._add_document_titles(rows)
+
+        for result, row in zip(results, rows):
+            result["incident_date"] = row.get("incident_date")
+
+        return results
+
+
     def inspect(self, record_type, limit):
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", record_type):
             raise ValueError("Invalid record type")
         return self.query(f"SELECT FROM {record_type} LIMIT {int(limit)}")
+
+
+    def set_chunk_incident_date(self, chunk_rid, incident_date):
+        """Set or clear the incident date associated with a chunk."""
+        self.command(
+            f"UPDATE {chunk_rid} SET incident_date = "
+            f"{sql_literal(incident_date)}"
+        )

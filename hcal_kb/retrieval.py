@@ -175,3 +175,39 @@ def search_chunks(settings, query, limit=5, client=None, database=None):
             ("phrase", phrase_results),
         ],
     )
+
+
+def search_incidents(
+    settings,
+    query,
+    limit=100,
+    start_date=None,
+    end_date=None,
+    database=None,
+):
+    """Search dated incident chunks, newest first."""
+    query = str(query or "").strip()
+
+    if not query:
+        raise ValueError("Search query must not be empty")
+
+    if isinstance(limit, bool) or not isinstance(limit, int):
+        raise ValueError("Search limit must be an integer")
+
+    if not 1 <= limit <= 500:
+        raise ValueError("Search limit must be between 1 and 500")
+
+    if database is None:
+        database = ArcadeDB(settings)
+
+    keyword_query = build_keyword_query(query)
+
+    if not keyword_query:
+        return []
+
+    return database.search_incidents_full_text(
+        keyword_query,
+        limit=limit,
+        start_date=start_date,
+        end_date=end_date,
+    )
