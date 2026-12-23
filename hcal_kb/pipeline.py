@@ -4,6 +4,7 @@ import logging
 from hcal_kb.arcadedb import ArcadeDB
 from hcal_kb.extract import (
     chunk_text,
+    chunk_incident_summary,
     embed_texts,
     extract_entities_batch,
     get_client,
@@ -17,6 +18,26 @@ from hcal_kb.entity_config import (
 )
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _make_chunk_id(url, content_hash, index, chunk):
+    """Create a stable ID for a specific chunk of a document."""
+    value = f"{url}:{content_hash}:{index}:{chunk}"
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def is_incident_summary(document):
+    """Return True for dated incident-summary documents."""
+    title = str(document.get("title", "")).casefold()
+    url = str(document.get("url", "")).casefold()
+
+    return (
+        "summary" in title
+        and "issues" in title
+    ) or (
+        "summary" in url
+        and "issues" in url
+    )
 
 
 def _store_chunk_extraction(
@@ -110,11 +131,18 @@ def process_documents(settings, use_llm=True):
 
         document_rid = database.upsert_document(document)
 
-        chunks = chunk_text(
+        chunker = (
+            chunk_incident_summary
+            if is_incident_summary(document)
+            else chunk_text
+        )
+        
+        chunks = chunker(
             document["text"],
             settings.chunk_size_chars,
             settings.chunk_overlap_chars,
         )
+
         if not chunks:
             LOGGER.warning("No text chunks generated for %s", url)
             continue
@@ -123,9 +151,12 @@ def process_documents(settings, use_llm=True):
         missing_chunks = []
 
         for index, chunk in enumerate(chunks):
-            chunk_id = hashlib.sha256(
-                f"{url}:{document['content_hash']}:{index}".encode("utf-8")
-            ).hexdigest()
+            chunk_id = _make_chunk_id(
+                url,
+                document["content_hash"],
+                index,
+                chunk,
+            )
 
             chunk_rid = database.get_chunk_rid(chunk_id)
 

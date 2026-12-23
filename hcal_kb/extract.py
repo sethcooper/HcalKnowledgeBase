@@ -84,6 +84,69 @@ def chunk_text(text, size, overlap):
     return chunks
 
 
+def chunk_incident_summary(text, size, overlap):
+    """Chunk an incident summary by date, keeping incidents together.
+
+    Date headings must be on their own line, for example:
+        12th February
+        3rd March
+
+    The text before the first date heading (normally the document title)
+    is repeated in each incident chunk to preserve context.
+    """
+    if size <= overlap:
+        raise ValueError("Chunk size must exceed overlap")
+
+    date_pattern = re.compile(
+        r"^\d{1,2}(?:st|nd|rd|th)\s+"
+        r"(?:January|February|March|April|May|June|July|August|"
+        r"September|October|November|December)$",
+        re.IGNORECASE,
+    )
+
+    lines = text.splitlines()
+
+    date_indices = [
+        index
+        for index, line in enumerate(lines)
+        if date_pattern.fullmatch(line.strip())
+    ]
+
+    # If this doesn't look like a dated incident summary, retain the
+    # existing generic chunking behaviour.
+    if not date_indices:
+        return chunk_text(text, size, overlap)
+
+    # Text before the first incident date usually contains the document
+    # title, such as "Summary of 2026 issues".
+    context = "\n".join(lines[:date_indices[0]]).strip()
+
+    chunks = []
+
+    for position, start in enumerate(date_indices):
+        end = (
+            date_indices[position + 1]
+            if position + 1 < len(date_indices)
+            else len(lines)
+        )
+
+        incident = "\n".join(lines[start:end]).strip()
+        if not incident:
+            continue
+
+        # Repeat the document title/year in every incident chunk.
+        if context:
+            incident = f"{context}\n\n{incident}"
+
+        if len(incident) <= size:
+            chunks.append(incident)
+        else:
+            # Only split when an individual incident exceeds the limit.
+            chunks.extend(chunk_text(incident, size, overlap))
+
+    return chunks
+
+
 def embed_texts(client, settings, texts):
     response = client.embeddings.create(
         model=settings.embedding_model,

@@ -3,7 +3,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from hcal_kb.extract import extract_entities_batch
+from hcal_kb.extract import (
+    chunk_incident_summary,
+    extract_entities_batch,
+)
 
 
 class FakeChatCompletions:
@@ -364,3 +367,52 @@ def test_extract_entities_batch_includes_hostname_range_rules():
     assert "Hostname Pattern" in system_prompt
     assert "Match the spelling and capitalization shown above." in system_prompt
 
+
+def test_chunk_incident_summary_keeps_incidents_separate():
+    text = """Summary of 2026 issues
+11th February
+HFP04 QIE14 communication loss
+Symptoms:
+ngCCMServer communication error flags
+Solution:
+Restart HF ngCCM server
+
+12th February
+Bad fiber from HBP12
+Symptoms:
+Invalid Words and Bad Data Rates for HBHE.CR35-SL08-Fib6
+Solution:
+Mask the fiber
+
+18th March
+High HF deadtime
+Symptoms:
+HF reported to have high deadtime
+Solution:
+No problem with HCAL
+"""
+
+    chunks = chunk_incident_summary(
+        text,
+        size=3500,
+        overlap=300,
+    )
+
+    assert len(chunks) == 3
+
+    assert "Summary of 2026 issues" in chunks[0]
+    assert "11th February" in chunks[0]
+    assert "HFP04 QIE14 communication loss" in chunks[0]
+
+    assert "Summary of 2026 issues" in chunks[1]
+    assert "12th February" in chunks[1]
+    assert "Bad fiber from HBP12" in chunks[1]
+    assert "Bad Data Rates" in chunks[1]
+
+    assert "Summary of 2026 issues" in chunks[2]
+    assert "18th March" in chunks[2]
+    assert "High HF deadtime" in chunks[2]
+
+    # Each incident should appear in exactly one chunk.
+    assert sum("Bad fiber from HBP12" in chunk for chunk in chunks) == 1
+    assert sum("High HF deadtime" in chunk for chunk in chunks) == 1

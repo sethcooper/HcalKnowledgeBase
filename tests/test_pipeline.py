@@ -1154,3 +1154,90 @@ def test_store_chunk_extraction_uses_private_entity_definition():
         ("chunk-1", "entity-1")
     ]
 
+
+def test_make_chunk_id_is_deterministic():
+    first = pipeline._make_chunk_id(
+        "https://example.com/doc",
+        "document-hash",
+        0,
+        "First chunk",
+    )
+    second = pipeline._make_chunk_id(
+        "https://example.com/doc",
+        "document-hash",
+        0,
+        "First chunk",
+    )
+
+    assert first == second
+
+
+def test_make_chunk_id_changes_when_chunk_text_changes():
+    first = pipeline._make_chunk_id(
+        "https://example.com/doc",
+        "document-hash",
+        0,
+        "Old chunk text",
+    )
+    second = pipeline._make_chunk_id(
+        "https://example.com/doc",
+        "document-hash",
+        0,
+        "New chunk text",
+    )
+
+    assert first != second
+
+
+def test_make_chunk_id_distinguishes_identical_chunks_at_different_positions():
+    first = pipeline._make_chunk_id(
+        "https://example.com/doc",
+        "document-hash",
+        0,
+        "Repeated chunk",
+    )
+    second = pipeline._make_chunk_id(
+        "https://example.com/doc",
+        "document-hash",
+        1,
+        "Repeated chunk",
+    )
+
+    assert first != second
+
+
+@pytest.mark.parametrize(
+    "document, expected",
+    [
+        (
+            {
+                "title": "Summary of 2026 issues",
+                "url": "https://example.com/doc",
+            },
+            True,
+        ),
+        (
+            {
+                "title": "Summary of 2024 issues - HCAL Documentation",
+                "url": "https://example.com/doc",
+            },
+            True,
+        ),
+        (
+            {
+                "title": "HCAL operations",
+                "url": "https://example.com/doc",
+            },
+            False,
+        ),
+        (
+            {
+                "title": "Other document",
+                "url": "https://example.com/summary2026/",
+            },
+            False,
+        ),
+    ],
+)
+def test_is_incident_summary(document, expected):
+    assert pipeline.is_incident_summary(document) is expected
