@@ -256,3 +256,30 @@ def test_undated_lists_are_found_separately(incidents):
     assert search_undated_incidents(
         incidents, "last bad data rate", end_date="2025-12-31"
     ) == []
+
+
+def test_documentation_only_leaves_out_dated_incidents(incidents):
+    _process(incidents, [{
+        "url": "https://example.org/issues",
+        "title": "Typical issues",
+        "content_hash": "hash",
+        "text": "Bad data rate: mask the fiber",
+    }])
+    database = ArcadeDB(incidents)
+
+    for results in (
+        database.search_chunks([1.0, 0.0], 50, documentation_only=True),
+        database.search_chunks_full_text(
+            "bad AND data AND rate", 50, documentation_only=True
+        ),
+    ):
+        # The year-end totals have no date, so they count as documentation.
+        assert {item["document_url"] for item in results} == {
+            "https://example.org/issues", "https://example.org/summary2026",
+        }
+        assert not any(item.get("incident_date") for item in results)
+        assert all(item["chunk_id"] for item in results)
+
+
+def test_incident_years(incidents):
+    assert ArcadeDB(incidents).incident_years() == [2025, 2026]

@@ -155,8 +155,18 @@ def reciprocal_rank_fusion(
     return ranked[:limit]
 
 
-def search_chunks(settings, query, limit=5, client=None, database=None):
-    """Search using vectors and complementary full-text queries."""
+def search_chunks(
+    settings,
+    query,
+    limit=5,
+    client=None,
+    database=None,
+    documentation_only=False,
+):
+    """Search using vectors and complementary full-text queries.
+
+    documentation_only leaves out dated incidents.
+    """
     query = str(query or "").strip()
 
     if not query:
@@ -174,10 +184,13 @@ def search_chunks(settings, query, limit=5, client=None, database=None):
     # useful results from any one retrieval method can contribute.
     candidate_limit = min(50, max(20, limit * 4))
 
+    options = {"documentation_only": True} if documentation_only else {}
+
     query_vector = embed_query(client, settings, query)
     vector_results = database.search_chunks(
         query_vector,
         candidate_limit,
+        **options,
     )
 
     keyword_query = build_keyword_query(query)
@@ -185,17 +198,21 @@ def search_chunks(settings, query, limit=5, client=None, database=None):
     phrase_query = build_phrase_query(query)
 
     keyword_results = (
-        database.search_chunks_full_text(keyword_query, candidate_limit)
+        database.search_chunks_full_text(
+            keyword_query, candidate_limit, **options
+        )
         if keyword_query else []
     )
     conjunctive_results = (
         database.search_chunks_full_text(
-            conjunctive_query, candidate_limit
+            conjunctive_query, candidate_limit, **options
         )
         if conjunctive_query else []
     )
     phrase_results = (
-        database.search_chunks_full_text(phrase_query, candidate_limit)
+        database.search_chunks_full_text(
+            phrase_query, candidate_limit, **options
+        )
         if phrase_query else []
     )
 
@@ -208,6 +225,38 @@ def search_chunks(settings, query, limit=5, client=None, database=None):
             ("phrase", phrase_results),
         ],
     )
+
+
+def search_with_documentation(
+    settings, query, limit=5, client=None, database=None
+):
+    """Search everything, and add documentation if incidents crowd it out.
+
+    There can be hundreds of similar incidents, and only one page that
+    explains what to do. If documentation has less than half of the limit,
+    the best results of a search without incidents are added on top of it.
+    No incident is removed, because the question may be about incidents.
+    """
+    if database is None:
+        database = ArcadeDB(settings)
+
+    options = {"limit": limit, "client": client, "database": database}
+    results = search_chunks(settings, query, **options)
+    incidents = sum(bool(item.get("incident_date")) for item in results)
+    missing = incidents - limit // 2
+
+    if missing <= 0:
+        return results
+
+    known = {item["chunk_id"] for item in results}
+
+    return results + [
+        item
+        for item in search_chunks(
+            settings, query, documentation_only=True, **options
+        )
+        if item["chunk_id"] not in known
+    ][:missing]
 
 
 def build_table_count_query(query):

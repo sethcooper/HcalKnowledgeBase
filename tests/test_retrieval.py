@@ -15,6 +15,7 @@ from hcal_kb.retrieval import (
     search_incidents,
     search_table_counts,
     search_undated_incidents,
+    search_with_documentation,
     table_rows_by_year,
 )
 
@@ -512,3 +513,57 @@ def test_search_table_counts_looks_beyond_the_first_matches():
 
     assert [item["chunk_id"] for item in results] == ["upsets"]
     assert results[0]["table_rows"] == {2025: 51}
+
+
+class FakeCrowdedDatabase:
+    """Incidents always rank first; documentation has its own search."""
+
+    def __init__(self, incidents, documentation):
+        self.incidents = [
+            {"chunk_id": f"incident-{n}", "incident_date": "2025-01-01"}
+            for n in range(incidents)
+        ]
+        self.documentation = [
+            {"chunk_id": f"page-{n}"} for n in range(documentation)
+        ]
+
+    def search_chunks(self, vector, limit, documentation_only=False):
+        if documentation_only:
+            return self.documentation[:limit]
+        return (self.incidents + self.documentation)[:limit]
+
+    def search_chunks_full_text(self, query, limit, documentation_only=False):
+        return []
+
+
+@pytest.mark.parametrize(
+    "incidents, documentation, expected",
+    [
+        (
+            50, 50,
+            [f"incident-{n}" for n in range(5)]
+            + ["page-0", "page-1", "page-2"],
+        ),
+        # Already enough documentation: nothing changes.
+        (1, 9, ["incident-0", "page-0", "page-1", "page-2", "page-3"]),
+        # Some documentation: only the missing part is added.
+        (
+            4, 9,
+            [f"incident-{n}" for n in range(4)]
+            + ["page-0", "page-1", "page-2"],
+        ),
+        (
+            50, 0,
+            [f"incident-{n}" for n in range(5)],
+        ),
+    ],
+)
+def test_search_with_documentation(incidents, documentation, expected):
+    results = search_with_documentation(
+        SimpleNamespace(embedding_model="m", embedding_dimensions=1),
+        "FED blocking",
+        client=FakeClient([0.1]),
+        database=FakeCrowdedDatabase(incidents, documentation),
+    )
+
+    assert [item["chunk_id"] for item in results] == expected

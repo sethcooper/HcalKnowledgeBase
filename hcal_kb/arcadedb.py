@@ -239,6 +239,14 @@ class ArcadeDB:
 
         return chunk_rid
 
+    def incident_years(self):
+        """Return the years for which there are dated incidents."""
+        rows = self.query(
+            "SELECT DISTINCT incident_date FROM Chunk "
+            "WHERE incident_date IS NOT NULL"
+        )
+        return sorted({int(row["incident_date"][:4]) for row in rows})
+
     def delete_outdated_chunks(self, url, current_chunk_ids):
         """Delete a document's chunks that are not in current_chunk_ids.
 
@@ -349,8 +357,13 @@ class ArcadeDB:
         )
 
     
-    def search_chunks(self, query_vector, limit=5):
-        """Return the nearest chunks and their source-document metadata."""
+    def search_chunks(self, query_vector, limit=5, documentation_only=False):
+        """Return the nearest chunks and their source-document metadata.
+
+        documentation_only leaves out dated incidents. It compares every
+        other chunk instead of using the vector index, whose nearest
+        neighbours may all be incidents.
+        """
         if isinstance(limit, bool) or not isinstance(limit, int):
             raise ValueError("Search limit must be an integer")
 
@@ -358,6 +371,14 @@ class ArcadeDB:
             raise ValueError("Search limit must be between 1 and 50")
 
         vector_sql = self.embedding_literal(query_vector)
+
+        if documentation_only:
+            return self._add_document_titles(self.query(
+                "SELECT @rid AS chunk_rid, chunk_id, text, document_url, "
+                f"1 - vectorCosineSimilarity(embedding, {vector_sql}) "
+                "AS distance FROM Chunk WHERE incident_date IS NULL "
+                f"ORDER BY distance LIMIT {limit}"
+            ))
 
         rows = self.query(
             "SELECT @rid AS chunk_rid, chunk_id, text, "
@@ -370,8 +391,13 @@ class ArcadeDB:
         return self._add_document_titles(rows)
 
 
-    def search_chunks_full_text(self, query, limit=20):
-        """Search chunks using ArcadeDB's full-text index and BM25 ranking."""
+    def search_chunks_full_text(
+        self, query, limit=20, documentation_only=False
+    ):
+        """Search chunks using ArcadeDB's full-text index and BM25 ranking.
+
+        documentation_only leaves out dated incidents.
+        """
         query = str(query or "").strip()
 
         if not query:
@@ -389,7 +415,8 @@ class ArcadeDB:
             "FROM Chunk "
             "WHERE SEARCH_INDEX('Chunk[text]', "
             f"{sql_literal(query)}) = true "
-            "ORDER BY keyword_score DESC "
+            + ("AND incident_date IS NULL " if documentation_only else "")
+            + "ORDER BY keyword_score DESC "
             f"LIMIT {limit}"
         )
 

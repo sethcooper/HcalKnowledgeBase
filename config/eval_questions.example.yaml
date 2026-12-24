@@ -17,6 +17,8 @@
 #   dates:     dates that the answer must state, in any common format.
 #   contains:  exact words the answer must contain, for numbers, host names
 #              and commands. Use a nested list for alternatives.
+#              Short words such as "no" or "not" are found in almost any
+#              answer, even "not enough information". Use points instead.
 #   excludes:  exact words the answer must not contain.
 #   note:      a reminder for you; shown, but not used in scoring.
 

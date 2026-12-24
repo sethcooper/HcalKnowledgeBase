@@ -344,3 +344,52 @@ def test_accept_rejects_unusable_answers(tmp_path, name):
             {"results": [{"id": "failed", "answer": ""}]}, [name], path
         )
     assert not path.exists()
+
+
+def test_details_show_passed_exact_checks():
+    result = _run({
+        "contains": [["no", "not", "mask"]], "excludes": ["power cycle"],
+    })
+
+    output = _render(evaluate.print_details, result)
+
+    # Shows which word was found, so that an accidental match is noticed.
+    assert 'Answer contains "mask"' in output
+    assert 'Answer does not mention "power cycle"' in output
+
+
+@pytest.mark.parametrize(
+    "prompt", [evaluate.JUDGE_PROMPT, evaluate.ACCEPTED_PROMPT]
+)
+def test_judge_gives_its_reason_before_its_verdict(prompt):
+    # An LLM that writes the verdict first only justifies it afterwards.
+    assert prompt.index('"reason"') < prompt.index('"met"')
+
+
+def test_find_run_returns_newest_run_with_exactly_this_label(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(evaluate, "RESULTS", tmp_path)
+    for name in (
+        "20261224-101229-top5", "20261224-113000-top5",
+        "20261224-120000-not-top5", "20261224-101550-my-top10",
+    ):
+        (tmp_path / f"{name}.json").write_text("{}")
+
+    assert evaluate.find_run("top5").stem == "20261224-113000-top5"
+    assert evaluate.find_run("my top10").stem == "20261224-101550-my-top10"
+
+    path = tmp_path / "20261224-101229-top5.json"
+    assert evaluate.find_run(str(path)) == path
+
+    with pytest.raises(SystemExit, match="Labels in .*: my-top10, not-top5"):
+        evaluate.find_run("top50")
+
+
+def test_saved_answers_can_be_scored_again():
+    first = _run({"contains": ["power cycle"]})
+    again = _run({"contains": ["mask"]}, evaluate.saved_ask(first))
+
+    assert evaluate.answer_status(first) == "wrong"
+    assert evaluate.answer_status(again) == "ok"
+    assert (again["answer"], again["method"]) == ("Mask it", "general")

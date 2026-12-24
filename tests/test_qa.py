@@ -2,7 +2,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from hcal_kb.qa import answer_question
+from hcal_kb.qa import _no_incident_note, answer_question
+from hcal_kb.temporal import TemporalQuestion
 
 
 class FakeChatCompletions:
@@ -191,6 +192,9 @@ class FakeTemporalDatabase(FakeDatabase):
         self.incidents = incidents
         self.undated = list(undated)
 
+    def incident_years(self):
+        return [2024, 2025, 2026]
+
     def search_undated_incident_text(self, query):
         self.calls.append(("undated", query))
         return self.undated
@@ -267,7 +271,7 @@ def test_answer_question_falls_back_when_no_incident_matches():
     assert result["retrieval"] == "general"
     assert result["sources"][0]["chunk_id"] == "chunk-1"
     prompt = client.chat.completions.calls[0]["messages"][1]["content"]
-    assert "No dated incident matched" in prompt
+    assert "records for 2024, 2025, 2026 were searched" in prompt
 
 
 def test_answer_question_adds_undated_lists_after_dated_incidents():
@@ -309,7 +313,7 @@ def test_answer_question_uses_undated_lists_alone():
     assert result["retrieval"] == "incidents"
     assert result["sources"][0]["undated_year"] == 2026
     prompt = client.chat.completions.calls[0]["messages"][1]["content"]
-    assert "No dated incident matched" in prompt
+    assert "records for 2024, 2025, 2026 were searched" in prompt
 
 
 class FakeTableDatabase(FakeTemporalDatabase):
@@ -367,3 +371,44 @@ def test_other_questions_do_not_use_table_counts(question):
     assert "chunk-9" not in [
         item["chunk_id"] for item in result["sources"]
     ]
+
+
+@pytest.mark.parametrize(
+    "question, expected",
+    [
+        # Run 3 began in 2022, but these records only begin in 2024.
+        (
+            "When did we have an HPD noise issue in Run 3?",
+            "records for 2024, 2025, 2026 were searched and none matched",
+        ),
+        (
+            "Was there an HPD noise issue in 2025?",
+            "records for 2025 were searched and none matched",
+        ),
+        (
+            "When did we have an HPD noise issue in Run 1?",
+            "There are no incident records for the period",
+        ),
+    ],
+)
+def test_prompt_says_which_records_were_searched(question, expected):
+    client = FakeClient("None recorded.")
+
+    answer_question(
+        TEMPORAL_SETTINGS,
+        question,
+        client=client,
+        database=FakeTemporalDatabase([], results=[_chunk(1)]),
+    )
+
+    prompt = client.chat.completions.calls[0]["messages"][1]["content"]
+    assert expected in prompt
+
+
+def test_note_does_not_claim_a_whole_year_for_part_of_it():
+    note = _no_incident_note(
+        TemporalQuestion("bad fiber", start_date="2026-12-14"), [2025, 2026]
+    )
+
+    assert "records for the period from 2026-12-14 were searched" in note
+    assert "2025" not in note
