@@ -302,7 +302,12 @@ Important rules:
 - If the sources do not contain enough information, say so clearly, unless
   "About these passages" says what to answer in that case.
 - Distinguish explicit instructions from reasonable interpretations.
-- Keep the answer clear and concise.
+- Keep the answer clear, and leave out what was not asked.
+- For a question about how to do or fix something, give every step from the
+  passages that applies, with its commands, and what to do if a step fails
+  or if only part of the needed information is known.
+- If a passage refers to other instructions, such as "see above", and these
+  are among the passages, include them. If they are not, say what is missing.
 - Cite supporting passages using their source identifiers, such as [S1].
 - Only cite source identifiers that were actually supplied.
 - If different sources appear to conflict, explain the conflict.

@@ -11,6 +11,7 @@ __pycache__/
 *.pyc
 # Private infrastructure knowledge
 config/private_entities.yaml
+config/hardware_graph.yaml
 # Evaluation answers and results quote internal documentation
 config/eval_questions.yaml
 config/eval_accepted.yaml

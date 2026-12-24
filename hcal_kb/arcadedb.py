@@ -41,13 +41,14 @@ class ArcadeDB:
         self.auth = (settings.arcadedb_user, settings.arcadedb_password)
         LOGGER.info(f"INFO: ArcadeDB: using database {self.database}")
     
-    def _post(self, endpoint, sql):
+    def _post(self, endpoint, sql, language="sql", session=None):
         url = f"{self.base}/api/v1/{endpoint}/{self.database}"
         try:
             response = httpx.post(
                 url,
                 auth=self.auth,
-                json={"language": "sql", "command": sql},
+                json={"language": language, "command": sql},
+                headers={"arcadedb-session-id": session} if session else {},
                 timeout=60,
             )
             response.raise_for_status()
@@ -111,6 +112,34 @@ class ArcadeDB:
 
     def command(self, sql):
         return self._post("command", sql)
+
+    def transaction(self, statements, batch_size=1000):
+        """Run SQL statements so that either all of them apply or none.
+
+        They are sent in batches, because the server can run out of memory
+        on one long script.
+        """
+        response = httpx.post(
+            f"{self.base}/api/v1/begin/{self.database}",
+            auth=self.auth, timeout=60,
+        )
+        response.raise_for_status()
+        session = response.headers["arcadedb-session-id"]
+        try:
+            for start in range(0, len(statements), batch_size):
+                script = ";\n".join(statements[start:start + batch_size])
+                self._post("command", script + ";", "sqlscript", session)
+        except BaseException:
+            self._end_transaction("rollback", session)
+            raise
+        self._end_transaction("commit", session).raise_for_status()
+
+    def _end_transaction(self, action, session):
+        return httpx.post(
+            f"{self.base}/api/v1/{action}/{self.database}",
+            auth=self.auth, timeout=300,
+            headers={"arcadedb-session-id": session},
+        )
 
     def query(self, sql):
         payload = self._post("query", sql)
